@@ -5,6 +5,9 @@ import { z } from 'zod';
 import path from 'node:path';
 import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
+import { registerAccountRoutes } from './account-routes.js';
+import { mailerFromEnv, type Mailer } from './mailer.js';
+import { planOf } from './plans.js';
 import { registerWorkspaceRoutes, reapIdleWorkspaces } from './workspace-routes.js';
 import { syncIn, syncOut, usedKey, workspacesDir, type WorkspaceFactory } from './workspace.js';
 import { execFile } from 'node:child_process';
@@ -16,9 +19,19 @@ export interface AppOptions { prisma?: PrismaClient; masterKey: string; provider
   /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
   /** Creates/attaches the project's workspace sandbox. Default per SANDBOX_DRIVER ('docker' persistent per-project container | 'process' dev only). */
   sandboxFactory?: WorkspaceFactory; previewDomain?: string; reapIntervalMs?: number;
+  mailer?: Mailer; fetchImpl?: typeof fetch; webOrigin?: string; apiOrigin?: string;
   redisUrl?: string; queueName?: string; /** run the queue worker inside this process (default true); set false when running `worker.ts` separately */ inlineWorker?: boolean }
 const RANK: Record<Role, number> = { VIEWER: 0, MEMBER: 1, ADMIN: 2, OWNER: 3 };
 const SESSION_DAYS = 14;
+/** Custom provider endpoints (OpenRouter, Azure, LiteLLM, Ollama...) are fetched server-side: block SSRF to cloud metadata / link-local; loopback/private only when explicitly allowed. */
+function assertSafeBaseUrl(raw: string, fail: (c: number, m: string) => never) {
+  const u = new URL(raw); if (!['https:', 'http:'].includes(u.protocol)) fail(400, 'baseUrl must be http(s)');
+  const h = u.hostname.toLowerCase();
+  if (/^169\.254\./.test(h) || h === 'metadata.google.internal' || h === '[fd00:ec2::254]') fail(400, 'baseUrl host is not allowed');
+  const priv = h === 'localhost' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || h === '[::1]';
+  if (priv && process.env.ALLOW_PRIVATE_PROVIDER_URLS !== '1') fail(400, 'private/loopback baseUrl is disabled (set ALLOW_PRIVATE_PROVIDER_URLS=1 for self-hosted models)');
+  if (u.protocol === 'http:' && !priv) fail(400, 'use https for remote endpoints');
+}
 const safePath = z.string().min(1).max(300).refine(p => !p.startsWith('/') && !p.split('/').includes('..') && !p.includes('\0'), 'invalid path');
 
 declare module 'fastify' { interface FastifyRequest { userId?: string } }
@@ -84,6 +97,7 @@ export async function buildApp(opts: AppOptions) {
     if (await prisma.user.findUnique({ where: { email: b.email } })) return fail(409, 'email already registered');
     const user = await prisma.user.create({ data: { email: b.email, name: b.name, passwordHash: await hashPassword(b.password),
       memberships: { create: { role: 'OWNER', workspace: { create: { name: `${b.name ?? b.email.split('@')[0]}'s workspace` } } } } }, include: { memberships: true } });
+    await (app as any).sendVerifyEmail?.(user.id, user.email).catch(() => {});
     return reply.code(201).send({ token: await newSession(user.id), user: { id: user.id, email: user.email, name: user.name }, workspaceId: user.memberships[0].workspaceId });
   });
   app.post('/auth/login', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
@@ -98,7 +112,7 @@ export async function buildApp(opts: AppOptions) {
   });
   app.get('/me', { preHandler: auth }, async (req) => {
     const u = await prisma.user.findUniqueOrThrow({ where: { id: req.userId }, include: { memberships: { include: { workspace: true } } } });
-    return { id: u.id, email: u.email, name: u.name, workspaces: u.memberships.map(m => ({ id: m.workspaceId, name: m.workspace.name, role: m.role, credits: m.workspace.credits })) };
+    return { id: u.id, email: u.email, name: u.name, avatarUrl: u.avatarUrl, preferences: u.preferences, emailVerified: !!u.emailVerifiedAt, workspaces: u.memberships.map(m => ({ id: m.workspaceId, name: m.workspace.name, role: m.role, credits: m.workspace.credits, plan: m.workspace.plan })) };
   });
 
   // ---- workspaces: members + provider keys
@@ -107,27 +121,32 @@ export async function buildApp(opts: AppOptions) {
     const b = z.object({ email: z.string().email().toLowerCase(), role: z.enum(['ADMIN', 'MEMBER', 'VIEWER']) }).parse(req.body);
     await requireRole(req.userId!, wid, 'ADMIN');
     const u = await prisma.user.findUnique({ where: { email: b.email } }); if (!u) return fail(404, 'user not found');
+    const wsRow = await prisma.workspace.findUniqueOrThrow({ where: { id: wid } });
+    if (!(await prisma.membership.findUnique({ where: { userId_workspaceId: { userId: u.id, workspaceId: wid } } })) && (await prisma.membership.count({ where: { workspaceId: wid } })) >= planOf(wsRow.plan).maxMembers) return fail(402, `plan limit reached: the ${planOf(wsRow.plan).name} plan allows ${planOf(wsRow.plan).maxMembers} member(s)`);
     await prisma.membership.upsert({ where: { userId_workspaceId: { userId: u.id, workspaceId: wid } }, create: { userId: u.id, workspaceId: wid, role: b.role }, update: { role: b.role } });
     await audit(wid, req.userId, 'member.upsert', { email: b.email, role: b.role }); return { ok: true };
   });
   app.put('/workspaces/:wid/provider-keys/:provider', { preHandler: auth }, async (req) => {
     const { wid, provider } = req.params as { wid: string; provider: string };
-    const b = z.object({ apiKey: z.string().min(8).max(500) }).parse(req.body);
+    const b = z.object({ apiKey: z.string().min(8).max(500), baseUrl: z.string().url().max(300).nullable().optional() }).parse(req.body);
+    if (b.baseUrl) assertSafeBaseUrl(b.baseUrl, fail);
     if (!['openai', 'anthropic', 'gemini'].includes(provider)) return fail(400, 'unknown provider');
     await requireRole(req.userId!, wid, 'ADMIN');
-    const data = { encrypted: encryptSecret(b.apiKey, opts.masterKey), hint: `…${b.apiKey.slice(-4)}` };
+    const data = { encrypted: encryptSecret(b.apiKey, opts.masterKey), hint: `…${b.apiKey.slice(-4)}`, baseUrl: b.baseUrl ?? null };
     await prisma.providerKey.upsert({ where: { workspaceId_provider: { workspaceId: wid, provider } }, create: { workspaceId: wid, provider, ...data }, update: data });
     await audit(wid, req.userId, 'providerKey.set', { provider }); return { provider, hint: data.hint };
   });
   app.get('/workspaces/:wid/provider-keys', { preHandler: auth }, async (req) => {
     const { wid } = req.params as { wid: string }; await requireRole(req.userId!, wid, 'MEMBER');
-    return (await prisma.providerKey.findMany({ where: { workspaceId: wid } })).map(k => ({ provider: k.provider, hint: k.hint }));
+    return (await prisma.providerKey.findMany({ where: { workspaceId: wid } })).map(k => ({ provider: k.provider, hint: k.hint, baseUrl: k.baseUrl }));
   });
 
   // ---- projects
   app.post('/workspaces/:wid/projects', { preHandler: auth }, async (req, reply) => {
     const { wid } = req.params as { wid: string }; await requireRole(req.userId!, wid, 'MEMBER');
     const b = z.object({ name: z.string().min(1).max(100), description: z.string().max(2000).optional() }).parse(req.body);
+    const wsRow = await prisma.workspace.findUniqueOrThrow({ where: { id: wid } });
+    if ((await prisma.project.count({ where: { workspaceId: wid } })) >= planOf(wsRow.plan).maxProjects) return fail(402, `plan limit reached: the ${planOf(wsRow.plan).name} plan allows ${planOf(wsRow.plan).maxProjects} projects`);
     const p = await prisma.project.create({ data: { workspaceId: wid, ...b } }); await audit(wid, req.userId, 'project.create', { id: p.id });
     return reply.code(201).send(p);
   });
@@ -198,6 +217,8 @@ export async function buildApp(opts: AppOptions) {
   const inline = opts.inlineWorker !== false ? startWorker({ queueName: opts.queueName, prisma, redisUrl, masterKey: opts.masterKey, providerFor, sandboxFactory }) : undefined;
   app.addHook('onClose', async () => { await inline?.close(); await queue.close(); redis.disconnect(); });
 
+  const webOrigin = opts.webOrigin ?? process.env.WEB_ORIGIN ?? 'http://localhost:3000';
+  await registerAccountRoutes(app, { prisma, redis, mailer: opts.mailer ?? mailerFromEnv(), fetchImpl: opts.fetchImpl ?? fetch, webOrigin, apiOrigin: opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`, auth, requireRole, fail, newSession, audit });
   await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
   const dk = (args: string[]) => new Promise<string>(res => execFile('docker', args, (_e, out) => res(String(out ?? ''))));
   const reapMs = opts.reapIntervalMs ?? (driver === 'docker' ? 60_000 : 0);
@@ -220,7 +241,7 @@ export async function buildApp(opts: AppOptions) {
     const run = await prisma.agentRun.create({ data: { projectId: p.id, prompt: b.prompt, model: b.model, conversationId: convo.id, userId: req.userId } });
     if (!(await redis.set(keys.lock(p.id), run.id, 'EX', 3600, 'NX'))) { await prisma.agentRun.delete({ where: { id: run.id } }); return fail(409, 'another run is already active on this project'); }
     await emit(redis, run.id, 'run', { id: run.id, conversationId: convo.id });
-    await queue.add('run', { runId: run.id, projectId: p.id, workspaceId: p.workspaceId, userId: req.userId!, conversationId: convo.id, prompt: b.prompt, provider: b.provider, model: b.model, maxSteps: b.maxSteps } satisfies RunJob, { jobId: run.id });
+    await queue.add('run', { runId: run.id, projectId: p.id, workspaceId: p.workspaceId, userId: req.userId!, conversationId: convo.id, prompt: b.prompt, provider: b.provider, model: b.model, maxSteps: Math.min(b.maxSteps, planOf(ws.plan).maxSteps) } satisfies RunJob, { jobId: run.id });
     return reply.code(202).send({ runId: run.id, conversationId: convo.id });
   });
   /** SSE stream of run events. Replayable: pass ?after=<stream-id> or Last-Event-ID to resume. */

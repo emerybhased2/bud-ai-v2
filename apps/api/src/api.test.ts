@@ -62,6 +62,7 @@ describe('tenancy + roles', () => {
     expect((await j('GET', `/projects/${p.id}/files`, b.token)).status).toBe(404);
     expect((await j('GET', `/workspaces/${a.workspaceId}/projects`, b.token)).status).toBe(404);
     expect((await j('PUT', `/projects/${p.id}/file`, b.token, { path: 'x', content: 'y' })).status).toBe(404);
+    await prisma.workspace.update({ where: { id: a.workspaceId }, data: { plan: 'pro' } }); // free plan allows 1 member
     // viewer can read, cannot write or delete
     expect((await j('POST', `/workspaces/${a.workspaceId}/members`, a.token, { email: `tv${sfx}@x.dev`, role: 'VIEWER' })).status).toBe(200);
     expect((await j('GET', `/projects/${p.id}/files`, v.token)).status).toBe(200);

@@ -4,6 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { api, getToken, streamEvents, MODELS } from '@/lib/api';
+const Terminal = dynamic(() => import('@/components/Terminal'), { ssr: false });
 const Monaco = dynamic(() => import('@monaco-editor/react'), { ssr: false, loading: () => <div className="p-4 text-sm text-[var(--muted)]">Loading editor…</div> });
 
 type Item = { kind: 'user' | 'text' | 'tool' | 'error' | 'note' | 'approval'; text: string; tool?: string; done?: boolean; isError?: boolean; id?: string; stream?: boolean; decided?: 'approved' | 'denied' };
@@ -29,6 +30,7 @@ export default function Workbench() {
   const [running, setRunning] = useState(false); const runId = useRef<string | null>(null); const ac = useRef<AbortController | null>(null);
   const [view, setView] = useState<'code' | 'preview'>('code'); const [vp, setVp] = useState<keyof typeof VIEWPORTS>('desktop');
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
+  const [showTerm, setShowTerm] = useState(false); const [live, setLive] = useState<string | null>(null); const [port, setPort] = useState(3000); const [liveErr, setLiveErr] = useState('');
   const [cps, setCps] = useState<any[]>([]); const chatEnd = useRef<HTMLDivElement>(null);
   const started = useRef(false);
 
@@ -41,6 +43,7 @@ export default function Workbench() {
   const dirty = (p: string) => buffers[p] != null && buffers[p] !== saved[p];
   async function save(p = active) { if (!p || !dirty(p)) return; await api('PUT', `/projects/${id}/file`, { path: p, content: buffers[p] }); setSaved(s => ({ ...s, [p]: buffers[p] })); }
 
+  async function openLive() { setLiveErr(''); try { const r = await api('POST', `/projects/${id}/preview`, { port }); setLive(r.url); } catch (e: any) { setLiveErr(e.message); } }
   async function refreshPreview() {
     const all: Record<string, string> = {};
     await Promise.all(files.filter(f => /\.(html|css|js)$/.test(f) && !f.includes('node_modules')).map(async f => { all[f] = (await api('GET', `/projects/${id}/file?path=${encodeURIComponent(f)}`)).content; }));
@@ -119,6 +122,7 @@ export default function Workbench() {
         <Link href="/dashboard" className="font-semibold">🌸 Bloom</Link>
         <div className="ml-4 flex gap-1">{(['code', 'preview'] as const).map(v => <button key={v} className={`btn-ghost ${view === v ? '!border-[var(--accent)]' : ''}`} onClick={() => setView(v)}>{v === 'code' ? 'Code' : 'Preview'}</button>)}</div>
         <div className="ml-auto flex items-center gap-2">
+          <button className={`btn-ghost ${showTerm ? '!border-[var(--accent)]' : ''}`} onClick={() => setShowTerm(t => !t)}>Terminal</button>
           <button className="btn-ghost" onClick={makeCheckpoint}>＋ Checkpoint</button>
           <select className="input !w-auto !py-1" value="" onChange={e => e.target.value && restore(e.target.value)} aria-label="Restore checkpoint">
             <option value="">Restore…</option>{cps.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
@@ -141,11 +145,16 @@ export default function Workbench() {
               : <div className="grid h-full place-items-center text-[var(--muted)]">Select a file to edit</div>}</div>
           </>) : (<>
             <div className="flex gap-1 border-b border-[var(--line)] p-2">{(Object.keys(VIEWPORTS) as (keyof typeof VIEWPORTS)[]).map(k => <button key={k} className={`btn-ghost ${vp === k ? '!border-[var(--accent)]' : ''}`} onClick={() => setVp(k)}>{k}</button>)}
-              <button className="btn-ghost ml-auto" onClick={refreshPreview}>Reload</button></div>
+              <input aria-label="Dev server port" className="input !w-24 !py-1" type="number" value={port} onChange={e => setPort(Number(e.target.value))} />
+              <button className="btn-ghost" onClick={openLive}>Live (dev server)</button>
+              {live && <button className="btn-ghost" onClick={() => { setLive(null); refreshPreview(); }}>Static</button>}
+              <button className="btn-ghost ml-auto" onClick={() => live ? setLive(l => l + '') : refreshPreview()}>Reload</button></div>
+            {liveErr && <p className="px-3 py-1 text-xs text-red-300">{liveErr}</p>}
             <div className="grid min-h-0 flex-1 place-items-start justify-center overflow-auto bg-[#222] p-3">
-              {previewSrc == null ? <p className="p-6 text-[var(--muted)]">No index.html yet. (Static preview only — running dev servers needs the container sandbox, not built yet.)</p> :
+              {live ? <iframe title="live preview" src={live} sandbox="allow-scripts allow-forms allow-same-origin" className="h-full min-h-[70vh] bg-white" style={{ width: VIEWPORTS[vp], maxWidth: '100%' }} /> : previewSrc == null ? <p className="p-6 text-[var(--muted)]">No index.html yet. Ask Bloom to start a dev server, then press “Live (dev server)”.</p> :
                 <iframe title="preview" sandbox="allow-scripts allow-forms" srcDoc={previewSrc} className="h-full min-h-[70vh] bg-white" style={{ width: VIEWPORTS[vp], maxWidth: '100%' }} />}</div>
           </>)}
+          {showTerm && <div className="h-64 border-t border-[var(--line)]"><Terminal projectId={id} onFilesChanged={loadFiles} /></div>}
         </main>
         <section className="flex min-h-0 flex-col border-l border-[var(--line)]">
           <div className="flex-1 space-y-2 overflow-auto p-3 text-sm" aria-live="polite">
