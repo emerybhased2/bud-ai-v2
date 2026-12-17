@@ -191,7 +191,7 @@ export async function buildApp(opts: AppOptions) {
       const sb = await new ProcessSandbox(dir).init();
       const before = await prisma.projectFile.findMany({ where: { projectId: p.id } });
       for (const f of before) await sb.writeFile(f.path, f.content);
-      const r = await runAgent(b.prompt, { provider: providerFor(b.provider), model: b.model, callOpts: { apiKey }, sandbox: sb, maxSteps: b.maxSteps, signal: ac.signal,
+      const r = await runAgent(b.prompt, { provider: providerFor(b.provider), model: b.model, callOpts: { apiKey, baseUrl: process.env[`${b.provider.toUpperCase()}_BASE_URL`] }, sandbox: sb, maxSteps: b.maxSteps, signal: ac.signal,
         onEvent: e => { if (e.type === 'usage') { inTok += e.inputTokens; outTok += e.outputTokens; } send(e.type, e); },
         audit: a => void audit(p.workspaceId, req.userId, `agent.${a.tool}`, { outcome: a.outcome, runId: run.id }) });
       steps = r.steps;

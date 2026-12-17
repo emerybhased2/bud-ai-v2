@@ -19,7 +19,7 @@ Legend: ⬜ Not started · 🔄 In progress · ✅ Completed · ⚠️ Blocked �
 
 ## Phase 2 — Core platform
 | 9 | pnpm/Turborepo monorepo | ✅ | pnpm workspaces + turbo.json; `pnpm -r build/test` pass |
-| 10 | Next.js frontend | ⬜ | |
+| 10 | Next.js frontend | 🔄 | `apps/web` (Next 15, React 19, Tailwind 4): login/register, dashboard, workbench. Not yet shadcn/ui; no settings/workspace-management screens |
 | 11 | Auth (register/login/reset/OAuth) | 🔄 | register/login/logout/sessions (scrypt, hashed session tokens, rate-limited) tested. **Missing: password reset, OAuth, email verification, web UI** |
 | 12 | Profiles/workspaces/settings | 🔄 | workspaces + member roles API done; no settings/UI |
 | 13 | Prisma/PostgreSQL schema | ✅ | `packages/db`, migration `init` applied on local PG16; exercised by API tests |
@@ -28,14 +28,14 @@ Legend: ⬜ Not started · 🔄 In progress · ✅ Completed · ⚠️ Blocked �
 | 16 | Billing/usage/credits | 🔄 | token usage records + credit decrement + 402 on empty. **No Stripe/plans yet** |
 
 ## Phase 3 — Interface
-| 17 | Dashboard | ⬜ | |
-| 18 | Workbench | ⬜ | |
-| 19 | Prompt project creation | ⬜ | |
-| 20 | Monaco | ⬜ | |
-| 21 | Tabs/search/navigation | ⬜ | |
+| 17 | Dashboard | 🔄 | project list, prompt box, credits, provider-key setup. No workspace selector/account menu beyond sign-out |
+| 18 | Workbench | 🔄 | chat + Monaco + file tree + preview work end-to-end. **No terminal panel** |
+| 19 | Prompt project creation | ✅ | dashboard prompt → project → agent run auto-starts (e2e verified with mocked LLM) |
+| 20 | Monaco | ✅ | @monaco-editor/react editing real project files; ⌘S saves. Loads Monaco from CDN by default — bundle locally for prod/offline |
+| 21 | Tabs/search/navigation | 🔄 | tabs, dirty markers, filename filter. No content search, no create/rename file UI |
 | 22 | xterm.js terminal | ⬜ | |
-| 23 | Responsive preview | ⬜ | |
-| 24 | Streaming/history/checkpoints | ⬜ | |
+| 23 | Responsive preview | 🔄 | static index.html preview (css/js inlined, sandboxed iframe) with desktop/tablet/mobile. No dev-server previews |
+| 24 | Streaming/history/checkpoints | 🔄 | SSE streaming, tool indicators, stop, checkpoints create/restore work. **Conversation history not persisted/reloaded** |
 
 ## Phase 4 — AI engine
 | 25 | Unified provider layer | 🔄 | `packages/ai`: OpenAI/Anthropic/Gemini chat+tool-calling, unit-tested against mocked HTTP. **Not yet verified against live APIs (no keys); no streaming yet.** |
@@ -51,8 +51,9 @@ Legend: ⬜ Not started · 🔄 In progress · ✅ Completed · ⚠️ Blocked �
 33 generator · 34 frontend gen · 35 backend gen · 36 DB gen · 37 auth gen · 38 payments gen · 39 specialized gen · 40 validation · 41 isolated envs · 42 containers · 43 persistent terminals · 44 preview service · 45 visual inspection · 46 Git · 47 ZIP/GitHub sync · 48 deploy · 49 browser agent · 50 skills · 51 integrations · 52 desktop daemon · 53 machine registration · 54 memory · 55 automations · 56 Telegram/SMS · 57 hardening · 58 multi-tenant RBAC · 59 secrets/prompt-injection · 60 audit/approvals · 61 evals · 62 e2e tests · 63 perf/DR · 64 launch
 
 ## Records
-- **Completed:** Tasks 9, 13, 26
-- **Next:** Next.js web app (Tasks 10/17/18/20/22): login, dashboard, workbench with Monaco + chat over SSE; then BullMQ (15), approvals (32), Docker sandbox driver (41)
+- **Completed:** Tasks 9, 13, 19, 20, 26
+- **Next:** persist conversations, ZIP export, approvals flow (32), BullMQ (15), Docker sandbox driver + terminal (22/41/43)
+- **Tests:** `pnpm -r test` (unit + API/DB integration); browser e2e: `pnpm --filter @bloom/web build && NODE_PATH=$(npm root -g) node apps/web/e2e/run.mjs` (needs Postgres, API built; LLM is a local mock — no live-provider test yet)
 - **Known gaps:** runs execute inline in the API request (no queue); ProcessSandbox is not isolation; no password reset/OAuth; SSE only (no WebSocket terminal yet)
 - **Dev setup:** `pg_ctlcluster 16 main start`; DATABASE_URL in .env.example; `pnpm --filter @bloom/db migrate`; `MASTER_KEY=... pnpm --filter @bloom/api dev`
 - **Known bugs:** none yet

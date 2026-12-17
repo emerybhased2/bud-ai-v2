@@ -1,0 +1,63 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { api, getToken, setToken, MODELS } from '@/lib/api';
+
+export default function Dashboard() {
+  const r = useRouter();
+  const [me, setMe] = useState<any>(null); const [wid, setWid] = useState(''); const [projects, setProjects] = useState<any[]>([]);
+  const [keys, setKeys] = useState<any[]>([]); const [prompt, setPrompt] = useState(''); const [prov, setProv] = useState('anthropic');
+  const [model, setModel] = useState(MODELS.anthropic[0]); const [newKey, setNewKey] = useState(''); const [err, setErr] = useState('');
+
+  async function load(w: string) { setProjects(await api('GET', `/workspaces/${w}/projects`)); setKeys(await api('GET', `/workspaces/${w}/provider-keys`)); }
+  useEffect(() => {
+    if (!getToken()) { r.replace('/login'); return; }
+    api('GET', '/me').then(m => { setMe(m); setWid(m.workspaces[0].id); return load(m.workspaces[0].id); }).catch(x => setErr(x.message));
+  }, [r]);
+  const ws = me?.workspaces.find((w: any) => w.id === wid);
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault(); setErr('');
+    try {
+      const name = prompt.trim().split(/\s+/).slice(0, 5).join(' ').slice(0, 60) || 'Untitled';
+      const p = await api('POST', `/workspaces/${wid}/projects`, { name, description: prompt });
+      sessionStorage.setItem(`bloom_initial_${p.id}`, JSON.stringify({ prompt, provider: prov, model }));
+      r.push(`/projects/${p.id}`);
+    } catch (x: any) { setErr(x.message); }
+  }
+  async function saveKey() { try { await api('PUT', `/workspaces/${wid}/provider-keys/${prov}`, { apiKey: newKey }); setNewKey(''); await load(wid); } catch (x: any) { setErr(x.message); } }
+  const hasKey = keys.some(k => k.provider === prov);
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6 p-6">
+      <header className="flex items-center justify-between">
+        <h1 className="text-lg font-semibold">🌸 Bloom</h1>
+        <div className="flex items-center gap-3 text-sm text-[var(--muted)]">
+          {ws && <span>{ws.name} · {ws.role} · {ws.credits} credits</span>}
+          <button className="btn-ghost" onClick={() => { api('POST', '/auth/logout').catch(() => {}); setToken(null); r.push('/login'); }}>Sign out</button>
+        </div>
+      </header>
+      {err && <p role="alert" className="text-sm text-red-400">{err}</p>}
+      <form onSubmit={create} className="panel space-y-3 p-5">
+        <h2 className="font-medium">What do you want to build?</h2>
+        <textarea className="input min-h-28" required placeholder="A todo app with a Node/Express API and a clean responsive UI…" value={prompt} onChange={e => setPrompt(e.target.value)} />
+        <div className="flex flex-wrap items-center gap-2">
+          <select className="input !w-auto" value={prov} onChange={e => { setProv(e.target.value); setModel(MODELS[e.target.value][0]); }}>{Object.keys(MODELS).map(p => <option key={p}>{p}</option>)}</select>
+          <select className="input !w-auto" value={model} onChange={e => setModel(e.target.value)}>{MODELS[prov].map(m => <option key={m}>{m}</option>)}</select>
+          <button className="btn ml-auto" disabled={!hasKey}>Build it</button>
+        </div>
+        {!hasKey && <div className="flex gap-2"><input className="input" type="password" placeholder={`Add your ${prov} API key (stored encrypted, never shown again)`} value={newKey} onChange={e => setNewKey(e.target.value)} />
+          <button type="button" className="btn-ghost whitespace-nowrap" disabled={newKey.length < 8} onClick={saveKey}>Save key</button></div>}
+      </form>
+      <section>
+        <h2 className="mb-3 font-medium">Projects</h2>
+        {projects.length === 0 ? <p className="text-sm text-[var(--muted)]">No projects yet.</p> :
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{projects.map(p => (
+            <Link key={p.id} href={`/projects/${p.id}`} className="panel block p-4 hover:border-[var(--accent)]">
+              <div className="font-medium">{p.name}</div><div className="line-clamp-2 text-sm text-[var(--muted)]">{p.description}</div>
+              <div className="mt-2 text-xs text-[var(--muted)]">{new Date(p.updatedAt).toLocaleString()}</div></Link>))}</div>}
+      </section>
+    </div>
+  );
+}
