@@ -65,6 +65,7 @@ model Workspace {
   providerKeys ProviderKey[]
   auditLogs   AuditLog[]
   usage       UsageRecord[]
+  integrations Integration[]
 }
 model Membership {
   userId      String
@@ -82,7 +83,12 @@ model Project {
   description String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  githubRepo  String?
+  githubBranch String?
+  deployConfig Json?
+  gitArchive  Bytes?
   files       ProjectFile[]
+  deployments Deployment[]
   conversations Conversation[]
   runs        AgentRun[]
   checkpoints Checkpoint[]
@@ -164,4 +170,36 @@ model AuditLog {
   detail      Json?
   createdAt   DateTime @default(now())
   @@index([workspaceId, createdAt])
+}
+
+model Integration {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  kind        String
+  encrypted   String
+  hint        String
+  meta        Json?
+  createdAt   DateTime @default(now())
+  @@unique([workspaceId, kind])
+}
+enum DeployStatus {
+  QUEUED
+  BUILDING
+  UPLOADING
+  READY
+  FAILED
+}
+model Deployment {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  target    String
+  status    DeployStatus @default(QUEUED)
+  url       String?
+  logs      String   @default("")
+  createdBy String?
+  createdAt DateTime @default(now())
+  finishedAt DateTime?
+  @@index([projectId, createdAt])
 }

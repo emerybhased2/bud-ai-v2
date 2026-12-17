@@ -5,6 +5,8 @@ import { z } from 'zod';
 import path from 'node:path';
 import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
+import { registerGitRoutes } from './git-routes.js';
+import { registerIntegrationRoutes } from './integrations.js';
 import { registerAccountRoutes } from './account-routes.js';
 import { mailerFromEnv, type Mailer } from './mailer.js';
 import { planOf } from './plans.js';
@@ -232,6 +234,9 @@ export async function buildApp(opts: AppOptions) {
 
   const webOrigin = opts.webOrigin ?? process.env.WEB_ORIGIN ?? 'http://localhost:3000';
   await registerAccountRoutes(app, { prisma, redis, mailer: opts.mailer ?? mailerFromEnv(), fetchImpl: opts.fetchImpl ?? fetch, webOrigin, apiOrigin: opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`, auth, requireRole, fail, newSession, audit });
+  const fetchImpl = opts.fetchImpl ?? fetch; const apiOrigin = opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`;
+  await registerIntegrationRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, webOrigin, apiOrigin, auth, requireRole, fail, audit });
+  await registerGitRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, auth, projectFor: projectFor as any, requireRole, fail, audit });
   await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
   const dk = (args: string[]) => new Promise<string>(res => execFile('docker', args, (_e, out) => res(String(out ?? ''))));
   const reapMs = opts.reapIntervalMs ?? (driver === 'docker' ? 60_000 : 0);
