@@ -4,3 +4,5 @@ dist
 .turbo
 .next
 workspaces/
+packages/*/src/**/*.js
+packages/*/src/**/*.d.ts

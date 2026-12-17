@@ -25,9 +25,24 @@ model User {
   email        String   @unique
   name         String?
   passwordHash String
+  emailVerifiedAt DateTime?
+  avatarUrl    String?
+  githubId     String?  @unique
+  preferences  Json     @default("{}")
   createdAt    DateTime @default(now())
   memberships  Membership[]
+  emailTokens  EmailToken[]
   sessions     Session[]
+}
+model EmailToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
 }
 model Session {
   id        String   @id @default(cuid())
@@ -41,6 +56,8 @@ model Workspace {
   id        String   @id @default(cuid())
   name      String
   plan      String   @default("free")
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
   credits   Int      @default(1000)
   createdAt DateTime @default(now())
   memberships Membership[]
@@ -110,6 +127,7 @@ model ProviderKey {
   provider    String
   encrypted   String
   hint        String
+  baseUrl     String?
   createdAt   DateTime @default(now())
   @@unique([workspaceId, provider])
 }
@@ -119,6 +137,8 @@ model AgentRun {
   project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
   prompt      String
   model       String
+  conversationId String?
+  userId      String?
   status      RunStatus @default(RUNNING)
   steps       Int      @default(0)
   error       String?

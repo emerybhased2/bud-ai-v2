@@ -19,9 +19,23 @@ const j = async (method: string, url: string, token?: string, body?: any) => {
   const r = await app.inject({ method: method as any, url, headers: token ? { authorization: `Bearer ${token}` } : {}, payload: body });
   return { status: r.statusCode, body: r.body ? (r.headers['content-type']?.toString().includes('json') ? r.json() : r.body) : null };
 };
+/** start a run and collect its SSE event stream until `end`. `onEvent` can react (e.g. approve). */
+async function runAndCollect(base: string, token: string, projectId: string, body: any, onEvent?: (ev: string, data: any, runId: string) => Promise<void> | void) {
+  const h = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const start = await fetch(`${base}/projects/${projectId}/runs`, { method: 'POST', headers: h, body: JSON.stringify({ provider: 'openai', model: 'm', ...body }) });
+  if (start.status !== 202) return { status: start.status, text: '', events: [] as { ev: string; data: any }[], runId: '' };
+  const { runId, conversationId } = await start.json() as any;
+  const res = await fetch(`${base}/runs/${runId}/events`, { headers: h }); const reader = res.body!.getReader(); const dec = new TextDecoder();
+  let buf = '', text = ''; const events: { ev: string; data: any }[] = [];
+  outer: for (;;) { const { done, value } = await reader.read(); if (done) break; const chunk = dec.decode(value); buf += chunk; text += chunk;
+    let i; while ((i = buf.indexOf('\n\n')) >= 0) { const frag = buf.slice(0, i); buf = buf.slice(i + 2); const ev = /^event: (.*)$/m.exec(frag)?.[1]; const d = /^data: (.*)$/m.exec(frag)?.[1];
+      if (ev && d) { const data = JSON.parse(d); events.push({ ev, data }); await onEvent?.(ev, data, runId); if (ev === 'end') break outer; } } }
+  await reader.cancel().catch(() => {});
+  return { status: 202, text, events, runId, conversationId };
+}
 const reg = async (n: string) => (await j('POST', '/auth/register', undefined, { email: `${n}${sfx}@x.dev`, password: 'password123', name: n })).body;
 
-beforeAll(async () => { app = await buildApp({ prisma, masterKey: MASTER, providerFor: () => scripted }); });
+beforeAll(async () => { app = await buildApp({ prisma, queueName: `q-${Math.random().toString(36).slice(2)}`, masterKey: MASTER, providerFor: () => scripted }); });
 afterAll(async () => { await prisma.user.deleteMany({ where: { email: { endsWith: `${sfx}@x.dev` } } }); await prisma.workspace.deleteMany({ where: { name: { contains: String(sfx) } } }); await app.close(); await prisma.$disconnect(); });
 
 describe('auth', () => {
@@ -87,24 +101,56 @@ describe('provider keys + agent runs', () => {
     const a = await reg('na'); const p = (await j('POST', `/workspaces/${a.workspaceId}/projects`, a.token, { name: 'n' })).body;
     expect((await j('POST', `/projects/${p.id}/runs`, a.token, { prompt: 'x', provider: 'openai', model: 'm' })).status).toBe(400);
   });
-  it('runs the agent over SSE, persists files, meters usage', async () => {
+  it('queues a run, streams replayable events, persists files + conversation, meters usage', async () => {
     const a = await reg('ra'); const p = (await j('POST', `/workspaces/${a.workspaceId}/projects`, a.token, { name: 'r' })).body;
     await j('PUT', `/workspaces/${a.workspaceId}/provider-keys/openai`, a.token, { apiKey: 'sk-runkey-1234567890' });
-    const server = await app.listen({ port: 0, host: '127.0.0.1' });
-    const res = await fetch(`${server}/projects/${p.id}/runs`, { method: 'POST', headers: { authorization: `Bearer ${a.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'make index', provider: 'openai', model: 'm' }) });
-    const text = await res.text();
-    expect(res.headers.get('content-type')).toContain('text/event-stream');
-    expect(text).toContain('event: tool_start'); expect(text).toContain('event: files_synced'); expect(text).toContain('"status":"COMPLETED"');
-    expect(calls.at(-1).key).toBe('sk-runkey-1234567890'); // decrypted for the call
-    expect(text).not.toContain('sk-runkey');
+    const base = await app.listen({ port: 0, host: '127.0.0.1' });
+    const r = await runAndCollect(base, a.token, p.id, { prompt: 'make index' });
+    const names = r.events.map(e => e.ev);
+    expect(names).toContain('tool_start'); expect(names).toContain('files_synced'); expect(r.events.at(-1)).toEqual({ ev: 'end', data: { status: 'COMPLETED' } });
+    expect(calls.at(-1).key).toBe('sk-runkey-1234567890'); expect(r.text).not.toContain('sk-runkey');
     expect((await j('GET', `/projects/${p.id}/file?path=src/index.js`, a.token)).body.content).toBe('console.log(1)');
-    const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
-    expect(ws.credits).toBeLessThan(1000);
+    const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } }); expect(ws.credits).toBeLessThan(1000);
     expect(await prisma.usageRecord.count({ where: { workspaceId: a.workspaceId } })).toBe(1);
     expect(await prisma.auditLog.count({ where: { workspaceId: a.workspaceId, action: 'agent.write_file' } })).toBe(1);
+    // replay: a late subscriber gets the full history
+    const replay = await (await fetch(`${base}/runs/${r.runId}/events`, { headers: { authorization: `Bearer ${a.token}` } })).text(); expect(replay).toContain('event: end');
+    // conversation persisted, and history is fed to the next run
+    const conv = (await j('GET', `/projects/${p.id}/conversation`, a.token)).body; expect(conv.messages.length).toBeGreaterThanOrEqual(4); expect(conv.messages[0]).toEqual({ role: 'user', content: 'make index' });
+    const before = calls.length; await runAndCollect(base, a.token, p.id, { prompt: 'now tweak it' });
+    expect(calls[before].req.messages[0]).toEqual({ role: 'user', content: 'make index' }); expect(calls[before].req.system).toContain('src/index.js');
+    // tenancy on run endpoints
+    const other = await reg('rb'); expect((await j('GET', `/runs/${r.runId}/events`, other.token)).status).toBe(404); expect((await j('POST', `/runs/${r.runId}/abort`, other.token)).status).toBe(404);
     await prisma.workspace.update({ where: { id: a.workspaceId }, data: { credits: 0 } });
     expect((await j('POST', `/projects/${p.id}/runs`, a.token, { prompt: 'x', provider: 'openai', model: 'm' })).status).toBe(402);
   });
+  it('dangerous command pauses for approval; approve runs it, deny blocks it', async () => {
+    const mk = (cmd: string): Provider => { let n = 0; return { id: 'openai', async chat() { return n++ === 0 ? { text: '', stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls: [{ id: 'danger1', name: 'run_command', args: { command: cmd } }] } : { text: 'fin', toolCalls: [], stopReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }; } }; };
+    for (const approve of [true, false]) {
+      const ap = await buildApp({ prisma, queueName: `q-${Math.random().toString(36).slice(2)}`, masterKey: MASTER, providerFor: () => mk('git push --force 2>/dev/null; echo ran-it') });
+      const a = await reg(`ap${approve}`); const p = (await j('POST', `/workspaces/${a.workspaceId}/projects`, a.token, { name: 'ap' })).body;
+      await ap.inject({ method: 'PUT', url: `/workspaces/${a.workspaceId}/provider-keys/openai`, headers: { authorization: `Bearer ${a.token}` }, payload: { apiKey: 'sk-approvals-123456' } });
+      const base = await ap.listen({ port: 0, host: '127.0.0.1' });
+      const r = await runAndCollect(base, a.token, p.id, { prompt: 'x' }, async (ev, data, runId) => { if (ev === 'approval_required') await fetch(`${base}/runs/${runId}/approvals/${data.call.id}`, { method: 'POST', headers: { authorization: `Bearer ${a.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ approve }) }); });
+      expect(r.events.some(e => e.ev === 'approval_required')).toBe(true);
+      const tr = r.events.find(e => e.ev === 'tool_result')!.data;
+      if (approve) expect(tr.result).toContain('ran-it'); else { expect(tr.isError).toBe(true); expect(tr.result).toContain('denied'); }
+      expect(await prisma.auditLog.count({ where: { workspaceId: a.workspaceId, action: 'agent.approval' } })).toBe(approve ? 1 : 1);
+      await ap.close();
+    }
+  }, 30000);
+  it('abort stops a running agent; second concurrent run on the project is rejected', async () => {
+    const slow: Provider = { id: 'openai', async chat() { await new Promise(r => setTimeout(r, 150)); return { text: '', stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls: [{ id: 'x' + Math.random(), name: 'list_files', args: {} }] }; } };
+    const ap = await buildApp({ prisma, queueName: `q-${Math.random().toString(36).slice(2)}`, masterKey: MASTER, providerFor: () => slow });
+    const a = await reg('ab'); const p = (await j('POST', `/workspaces/${a.workspaceId}/projects`, a.token, { name: 'ab' })).body;
+    await ap.inject({ method: 'PUT', url: `/workspaces/${a.workspaceId}/provider-keys/openai`, headers: { authorization: `Bearer ${a.token}` }, payload: { apiKey: 'sk-abort-1234567890' } });
+    const base = await ap.listen({ port: 0, host: '127.0.0.1' }); let second = 0;
+    const r = await runAndCollect(base, a.token, p.id, { prompt: 'loop', maxSteps: 50 }, async (ev, _d, runId) => {
+      if (ev === 'tool_start' && !second) { second = (await fetch(`${base}/projects/${p.id}/runs`, { method: 'POST', headers: { authorization: `Bearer ${a.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'again', provider: 'openai', model: 'm' }) })).status;
+        await fetch(`${base}/runs/${runId}/abort`, { method: 'POST', headers: { authorization: `Bearer ${a.token}` } }); } });
+    expect(second).toBe(409); expect(r.events.at(-1)).toEqual({ ev: 'end', data: { status: 'ABORTED' } });
+    await ap.close();
+  }, 30000);
 });
 
 const dockerUp = await dockerAvailable().catch(() => false);
@@ -118,14 +164,13 @@ const dockerUp = await dockerAvailable().catch(() => false);
       if (s === 1) return tc('run_command', { command: 'node main.js && id -u && (ls /home/user || echo no-host-fs)' });
       return { text: 'ok', toolCalls: [], stopReason: 'stop' as const, usage: { inputTokens: 1, outputTokens: 1 } };
     } };
-    const dockerApp = await buildApp({ prisma, masterKey: MASTER, providerFor: () => p, sandboxFactory: dir => new DockerSandbox(dir).start() });
+    const dockerApp = await buildApp({ prisma, queueName: `q-${Math.random().toString(36).slice(2)}`, masterKey: MASTER, providerFor: () => p, sandboxFactory: dir => new DockerSandbox(dir).start() });
     const a = (await dockerApp.inject({ method: 'POST', url: '/auth/register', payload: { email: `dk${sfx}@x.dev`, password: 'password123' } })).json();
     const h = { authorization: `Bearer ${a.token}` };
     const pr = (await dockerApp.inject({ method: 'POST', url: `/workspaces/${a.workspaceId}/projects`, headers: h, payload: { name: 'd' } })).json();
     await dockerApp.inject({ method: 'PUT', url: `/workspaces/${a.workspaceId}/provider-keys/openai`, headers: h, payload: { apiKey: 'sk-dockerkey-123456' } });
     const addr = await dockerApp.listen({ port: 0, host: '127.0.0.1' });
-    const res = await fetch(`${addr}/projects/${pr.id}/runs`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'go', provider: 'openai', model: 'm' }) });
-    const text = await res.text();
+    const { text } = await runAndCollect(addr, a.token, pr.id, { prompt: 'go' });
     expect(text).toContain('in-container true'); expect(text).toContain('1000'); expect(text).toContain('no-host-fs'); expect(text).toContain('"status":"COMPLETED"');
     expect((await prisma.projectFile.count({ where: { projectId: pr.id, path: 'main.js' } }))).toBe(1);
     await dockerApp.close();

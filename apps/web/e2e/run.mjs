@@ -6,9 +6,12 @@ const env = { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? 'postgre
 const procs = []; const sh = (cmd, args, cwd, e = env) => { const p = spawn(cmd, args, { cwd, env: e, stdio: 'pipe' }); p.stderr.on('data', d => process.env.E2E_DEBUG && process.stderr.write(d)); procs.push(p); return p; };
 const cleanup = () => procs.forEach(p => p.kill());
 const mock = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => {
-  const body = JSON.parse(b); const hasTool = body.messages.some(m => m.role === 'tool'); res.setHeader('content-type', 'application/json');
-  res.end(JSON.stringify(hasTool ? { choices: [{ message: { content: 'Built your page.' }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 5 } }
-    : { choices: [{ message: { content: 'Creating index.html', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'index.html', content: '<html><body><h1 id="hi">Hello from Bloom</h1></body></html>' }) } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 100, completion_tokens: 20 } })); }); }).listen(4199);
+  const body = JSON.parse(b); const hasTool = body.messages.some(m => m.role === 'tool');
+  const sse = (chunks) => { res.setHeader('content-type', 'text/event-stream'); for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`); res.end('data: [DONE]\n\n'); };
+  if (!body.stream) return res.end('{}');
+  if (hasTool) return sse([{ choices: [{ delta: { content: 'Built ' } }] }, { choices: [{ delta: { content: 'your page.' }, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5 } }]);
+  const args = JSON.stringify({ path: 'index.html', content: '<html><body><h1 id="hi">Hello from Bloom</h1></body></html>' });
+  sse([{ choices: [{ delta: { content: 'Creating index.html' } }] }, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write_file', arguments: args } }] }, finish_reason: 'tool_calls' }] }, { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } }]); }); }).listen(4199);
 const waitFor = async (url) => { for (let i = 0; i < 80; i++) { try { if ((await fetch(url)).status < 500) return; } catch {} await new Promise(r => setTimeout(r, 500)); } throw new Error('timeout ' + url); };
 let code = 0;
 try {
@@ -35,5 +38,6 @@ try {
   await page.getByRole('button', { name: 'mobile' }).click(); ok(Math.round((await page.locator('iframe[title=preview]').boundingBox()).width) <= 390, 'mobile viewport width');
   await page.getByRole('button', { name: '＋ Checkpoint' }).click(); await page.waitForTimeout(500);
   ok((await page.getByLabel('Restore checkpoint').locator('option').count()) === 2, 'checkpoint created');
+  await page.reload(); await page.getByText('Built your page.').waitFor({ timeout: 15000 }); ok(true, 'conversation restored after reload');
   await browser.close();
 } catch (e) { console.error(e); code = 1; } finally { cleanup(); mock.close(); process.exit(code); }

@@ -2,18 +2,16 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
-import { runAgent } from '@bloom/agent';
-import { ProcessSandbox, DockerSandbox, type SandboxDriver } from '@bloom/sandbox';
+import { createRunQueue, startWorker, newRedis, emit, keys, type RunJob, type SandboxLike } from './runner.js';
+import { ProcessSandbox, DockerSandbox } from '@bloom/sandbox';
 import { hashPassword, verifyPassword, newToken, sha256, encryptSecret, decryptSecret } from './crypto.js';
 
 export interface AppOptions { prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean;
   /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
-  sandboxFactory?: (dir: string) => Promise<SandboxDriver & { destroy?: () => Promise<void> }> }
+  sandboxFactory?: (dir: string) => Promise<SandboxLike>;
+  redisUrl?: string; queueName?: string; /** run the queue worker inside this process (default true); set false when running `worker.ts` separately */ inlineWorker?: boolean }
 const RANK: Record<Role, number> = { VIEWER: 0, MEMBER: 1, ADMIN: 2, OWNER: 3 };
 const SESSION_DAYS = 14;
 const safePath = z.string().min(1).max(300).refine(p => !p.startsWith('/') && !p.split('/').includes('..') && !p.includes('\0'), 'invalid path');
@@ -174,63 +172,66 @@ export async function buildApp(opts: AppOptions) {
     await audit(p.workspaceId, req.userId, 'checkpoint.restore', { id: c.id }); return { ok: true, files: Object.keys(snap).length };
   });
 
-  // ---- agent runs (SSE)
-  const activeRuns = new Map<string, AbortController>();
-  app.post('/projects/:id/runs', { preHandler: auth }, async (req, reply: FastifyReply) => {
+  // ---- agent runs: queued (BullMQ), events replayable from a Redis stream
+  const redisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
+  const redis = newRedis(redisUrl); const queue = createRunQueue(redis, opts.queueName);
+  const inline = opts.inlineWorker !== false ? startWorker({ queueName: opts.queueName, prisma, redisUrl, masterKey: opts.masterKey, providerFor, sandboxFactory }) : undefined;
+  app.addHook('onClose', async () => { await inline?.close(); await queue.close(); redis.disconnect(); });
+
+  async function runFor(req: FastifyRequest, runId: string, min: Role) {
+    const run = await prisma.agentRun.findUnique({ where: { id: runId } }); if (!run) return fail(404, 'not found');
+    await projectFor(req, run.projectId, min); return run;
+  }
+  app.post('/projects/:id/runs', { preHandler: auth }, async (req, reply) => {
     const p = await projectFor(req, (req.params as any).id, 'MEMBER');
-    const b = z.object({ prompt: z.string().min(1).max(20000), provider: z.enum(['openai', 'anthropic', 'gemini']), model: z.string().min(1).max(100), maxSteps: z.number().int().min(1).max(50).default(25) }).parse(req.body);
+    const b = z.object({ prompt: z.string().min(1).max(20000), provider: z.enum(['openai', 'anthropic', 'gemini']), model: z.string().min(1).max(100), maxSteps: z.number().int().min(1).max(50).default(25), conversationId: z.string().optional() }).parse(req.body);
     const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: p.workspaceId } });
     if (ws.credits <= 0) return fail(402, 'out of credits');
-    const keyRow = await prisma.providerKey.findUnique({ where: { workspaceId_provider: { workspaceId: p.workspaceId, provider: b.provider } } });
-    if (!keyRow) return fail(400, `no ${b.provider} API key configured for this workspace`);
-    const apiKey = decryptSecret(keyRow.encrypted, opts.masterKey);
-
-    const run = await prisma.agentRun.create({ data: { projectId: p.id, prompt: b.prompt, model: b.model } });
-    const ac = new AbortController(); activeRuns.set(run.id, ac);
-    reply.hijack();
-    reply.raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-    const send = (event: string, data: unknown) => { if (!reply.raw.writableEnded) reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
-    req.raw.on('close', () => ac.abort());
-    send('run', { id: run.id });
-
-    const dir = await mkdtemp(path.join(tmpdir(), 'bloom-run-'));
-    let sb: (SandboxDriver & { destroy?: () => Promise<void> }) | undefined;
-    let status: 'COMPLETED' | 'FAILED' | 'ABORTED' | 'MAX_STEPS' = 'FAILED', steps = 0, error: string | undefined, inTok = 0, outTok = 0;
+    if (!(await prisma.providerKey.findUnique({ where: { workspaceId_provider: { workspaceId: p.workspaceId, provider: b.provider } } }))) return fail(400, `no ${b.provider} API key configured for this workspace`);
+    let convo = b.conversationId ? await prisma.conversation.findFirst({ where: { id: b.conversationId, projectId: p.id } }) : await prisma.conversation.findFirst({ where: { projectId: p.id }, orderBy: { createdAt: 'desc' } });
+    if (b.conversationId && !convo) return fail(404, 'conversation not found');
+    convo ??= await prisma.conversation.create({ data: { projectId: p.id } });
+    const run = await prisma.agentRun.create({ data: { projectId: p.id, prompt: b.prompt, model: b.model, conversationId: convo.id, userId: req.userId } });
+    if (!(await redis.set(keys.lock(p.id), run.id, 'EX', 3600, 'NX'))) { await prisma.agentRun.delete({ where: { id: run.id } }); return fail(409, 'another run is already active on this project'); }
+    await emit(redis, run.id, 'run', { id: run.id, conversationId: convo.id });
+    await queue.add('run', { runId: run.id, projectId: p.id, workspaceId: p.workspaceId, userId: req.userId!, conversationId: convo.id, prompt: b.prompt, provider: b.provider, model: b.model, maxSteps: b.maxSteps } satisfies RunJob, { jobId: run.id });
+    return reply.code(202).send({ runId: run.id, conversationId: convo.id });
+  });
+  /** SSE stream of run events. Replayable: pass ?after=<stream-id> or Last-Event-ID to resume. */
+  app.get('/runs/:rid/events', { preHandler: auth }, async (req, reply) => {
+    const run = await runFor(req, (req.params as any).rid, 'VIEWER');
+    reply.hijack(); reply.raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    const conn = redis.duplicate(); let closed = false; req.raw.on('close', () => { closed = true; conn.disconnect(); });
+    let last = String((req.query as any).after ?? req.headers['last-event-id'] ?? '0-0'); let ended = false;
     try {
-      sb = await sandboxFactory(dir);
-      const before = await prisma.projectFile.findMany({ where: { projectId: p.id } });
-      for (const f of before) await sb.writeFile(f.path, f.content);
-      const r = await runAgent(b.prompt, { provider: providerFor(b.provider), model: b.model, callOpts: { apiKey, baseUrl: process.env[`${b.provider.toUpperCase()}_BASE_URL`] }, sandbox: sb, maxSteps: b.maxSteps, signal: ac.signal,
-        onEvent: e => { if (e.type === 'usage') { inTok += e.inputTokens; outTok += e.outputTokens; } send(e.type, e); },
-        audit: a => void audit(p.workspaceId, req.userId, `agent.${a.tool}`, { outcome: a.outcome, runId: run.id }) });
-      steps = r.steps;
-      status = r.reason === 'completed' ? 'COMPLETED' : r.reason === 'max_steps' ? 'MAX_STEPS' : r.reason === 'aborted' ? 'ABORTED' : 'FAILED';
-      // sync sandbox -> DB
-      const after = new Map<string, string>(); for (const f of await sb.listFiles()) { try { after.set(f, await sb.readFile(f)); } catch { /* binary/unreadable */ } }
-      const beforeMap = new Map(before.map(f => [f.path, f.content]));
-      const deletes = [...beforeMap.keys()].filter(k => !after.has(k));
-      const changed = [...after].filter(([k, v]) => beforeMap.get(k) !== v && Buffer.byteLength(v) < 2_000_000);
-      await prisma.$transaction([
-        prisma.projectFile.deleteMany({ where: { projectId: p.id, path: { in: deletes } } }),
-        ...changed.map(([path_, content]) => prisma.projectFile.upsert({ where: { projectId_path: { projectId: p.id, path: path_ } }, create: { projectId: p.id, path: path_, content }, update: { content } })),
-      ]);
-      send('files_synced', { changed: changed.map(c => c[0]), deleted: deletes });
-    } catch (e: any) { error = String(e.message).replaceAll(apiKey, '[REDACTED]'); send('error', { error }); }
-    finally {
-      activeRuns.delete(run.id); await sb?.destroy?.().catch(() => {}); await rm(dir, { recursive: true, force: true });
-      const cost = Math.max(1, Math.ceil((inTok + outTok) / 1000));
-      await prisma.$transaction([
-        prisma.agentRun.update({ where: { id: run.id }, data: { status, steps, error, finishedAt: new Date() } }),
-        prisma.usageRecord.create({ data: { workspaceId: p.workspaceId, provider: b.provider, model: b.model, inputTokens: inTok, outputTokens: outTok } }),
-        prisma.workspace.update({ where: { id: p.workspaceId }, data: { credits: { decrement: cost } } }),
-      ]);
-      await audit(p.workspaceId, req.userId, 'agent.run', { runId: run.id, status });
-      send('end', { status }); reply.raw.end();
-    }
+      while (!closed && !ended) {
+        const res = await conn.xread('COUNT', 100, 'BLOCK', 15000, 'STREAMS', keys.stream(run.id), last);
+        if (!res) { reply.raw.write(': keep-alive\n\n'); continue; }
+        for (const [id, f] of res[0][1]) { last = id; const ev = f[1]; reply.raw.write(`id: ${id}\nevent: ${ev}\ndata: ${f[3]}\n\n`); if (ev === 'end') ended = true; }
+      }
+    } catch { /* client went away */ }
+    conn.disconnect(); if (!reply.raw.writableEnded) reply.raw.end();
   });
   app.post('/runs/:rid/abort', { preHandler: auth }, async (req) => {
-    const run = await prisma.agentRun.findUnique({ where: { id: (req.params as any).rid } }); if (!run) return fail(404, 'not found');
-    await projectFor(req, run.projectId, 'MEMBER'); activeRuns.get(run.id)?.abort(); return { ok: true };
+    const run = await runFor(req, (req.params as any).rid, 'MEMBER'); await redis.set(keys.abort(run.id), '1', 'EX', 3600); return { ok: true };
+  });
+  app.post('/runs/:rid/approvals/:callId', { preHandler: auth }, async (req) => {
+    const run = await runFor(req, (req.params as any).rid, 'MEMBER'); const { callId } = req.params as any;
+    const b = z.object({ approve: z.boolean() }).parse(req.body);
+    await redis.lpush(keys.approval(run.id, callId), b.approve ? '1' : '0'); await redis.expire(keys.approval(run.id, callId), 600); return { ok: true };
+  });
+  app.get('/runs/:rid', { preHandler: auth }, async (req) => runFor(req, (req.params as any).rid, 'VIEWER'));
+  app.get('/projects/:id/conversation', { preHandler: auth }, async (req) => {
+    const p = await projectFor(req, (req.params as any).id, 'VIEWER');
+    const c = await prisma.conversation.findFirst({ where: { projectId: p.id }, orderBy: { createdAt: 'desc' } });
+    if (!c) return { conversationId: null, messages: [] };
+    const msgs = await prisma.chatMessage.findMany({ where: { conversationId: c.id }, orderBy: { createdAt: 'asc' } });
+    const active = await prisma.agentRun.findFirst({ where: { projectId: p.id, status: 'RUNNING' }, orderBy: { createdAt: 'desc' } });
+    return { conversationId: c.id, messages: msgs.map(m => m.data), activeRunId: active?.id ?? null };
+  });
+  app.get('/workspaces/:wid/audit', { preHandler: auth }, async (req) => {
+    const { wid } = req.params as any; await requireRole(req.userId!, wid, 'ADMIN');
+    return prisma.auditLog.findMany({ where: { workspaceId: wid }, orderBy: { createdAt: 'desc' }, take: 200 });
   });
 
   return app;

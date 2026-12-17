@@ -66,3 +66,51 @@ describe('agent loop', () => {
     expect((ev2.find(e => e.type === 'tool_result') as any).isError).toBe(true);
   });
 });
+
+describe('agent tools + resilience', () => {
+  it('search_files, ranged read_file, and atomic patch_file', async () => {
+    await sb.writeFile('src/a.ts', 'const a = 1;\nconst b = 2;\nfunction hello() {}\n');
+    const events: AgentEvent[] = [];
+    const p = script([
+      { toolCalls: [tc('1', 'search_files', { pattern: 'hello' })], stopReason: 'tool_use' },
+      { toolCalls: [tc('2', 'read_file', { path: 'src/a.ts', start_line: 2, end_line: 3 })], stopReason: 'tool_use' },
+      { toolCalls: [tc('3', 'patch_file', { path: 'src/a.ts', edits: [{ old_text: 'a = 1', new_text: 'a = 10' }, { old_text: 'NOPE', new_text: 'x' }] })], stopReason: 'tool_use' },
+      { toolCalls: [tc('4', 'patch_file', { path: 'src/a.ts', edits: [{ old_text: 'a = 1', new_text: 'a = 10' }, { old_text: 'b = 2', new_text: 'b = 20' }] })], stopReason: 'tool_use' },
+      { text: 'done' }]);
+    await runAgent('x', { provider: p, model: 'm', callOpts: { apiKey: 'k' }, sandbox: sb, onEvent: e => events.push(e) });
+    const res = (id: string) => events.find(e => e.type === 'tool_result' && e.call.id === id) as any;
+    expect(res('1').result).toContain('src/a.ts:3: function hello'); expect(res('2').result).toBe('2: const b = 2;\n3: function hello() {}');
+    expect(res('3').isError).toBe(true); expect(res('4').isError).toBe(false);
+    expect(await sb.readFile('src/a.ts')).toContain('a = 10;\nconst b = 20;');
+  });
+  it('failed patch writes nothing', async () => {
+    await sb.writeFile('f.txt', 'one two');
+    const p = script([{ toolCalls: [tc('1', 'patch_file', { path: 'f.txt', edits: [{ old_text: 'one', new_text: '1' }, { old_text: 'zzz', new_text: '2' }] })], stopReason: 'tool_use' }, { text: 'k' }]);
+    await runAgent('x', { provider: p, model: 'm', callOpts: { apiKey: 'k' }, sandbox: sb });
+    expect(await sb.readFile('f.txt')).toBe('one two');
+  });
+  it('retries transient provider errors then succeeds; does not retry 401', async () => {
+    let n = 0; const flaky: Provider = { id: 'openai', async chat() { if (n++ < 2) throw Object.assign(new Error('rate limited'), { status: 429 }); return { text: 'ok', toolCalls: [], stopReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }; } };
+    const events: AgentEvent[] = [];
+    const r = await runAgent('x', { provider: flaky, model: 'm', callOpts: { apiKey: 'k' }, sandbox: sb, retryBaseMs: 1, onEvent: e => events.push(e) });
+    expect(r.reason).toBe('completed'); expect(events.filter(e => e.type === 'retry')).toHaveLength(2);
+    let m = 0; const bad: Provider = { id: 'openai', async chat() { m++; throw Object.assign(new Error('unauthorized'), { status: 401 }); } };
+    const r2 = await runAgent('x', { provider: bad, model: 'm', callOpts: { apiKey: 'k' }, sandbox: sb, retryBaseMs: 1 });
+    expect(r2.reason).toBe('error'); expect(m).toBe(1);
+  });
+  it('compacts old large tool output but keeps recent messages', async () => {
+    const { compactMessages } = await import('./index.js');
+    const big = 'x'.repeat(20000); const msgs: any[] = [{ role: 'user', content: 'go' }];
+    for (let i = 0; i < 6; i++) msgs.push({ role: 'assistant', content: '', toolCalls: [{ id: `${i}`, name: 'read_file', args: {} }] }, { role: 'tool', toolCallId: `${i}`, name: 'read_file', content: big });
+    const out = compactMessages(msgs, 5000, 4);
+    expect((out[2] as any).content.length).toBeLessThan(400); expect((out.at(-1) as any).content.length).toBe(20000);
+  });
+  it('streams text deltas and injects project context into the system prompt', async () => {
+    await sb.writeFile('package.json', '{"name":"demo"}');
+    let sys = ''; const p: Provider = { id: 'openai', async chat(req, o) { sys = req.system ?? ''; o.onTextDelta?.('Hel'); o.onTextDelta?.('lo'); return { text: 'Hello', toolCalls: [], stopReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }; } };
+    const events: AgentEvent[] = [];
+    await runAgent('x', { provider: p, model: 'm', callOpts: { apiKey: 'k' }, sandbox: sb, stream: true, onEvent: e => events.push(e) });
+    expect(events.filter(e => e.type === 'text_delta').map((e: any) => e.delta).join('')).toBe('Hello');
+    expect(sys).toContain('package.json'); expect(sys).toContain('"name":"demo"');
+  });
+});

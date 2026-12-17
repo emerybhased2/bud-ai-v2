@@ -11,9 +11,9 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
 }
 
 export interface SseMsg { event: string; data: any }
-/** POST and parse a text/event-stream response incrementally. */
-export async function streamRun(path: string, body: unknown, onMsg: (m: SseMsg) => void, signal?: AbortSignal) {
-  const res = await fetch(`/api${path}`, { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${getToken()}` }, body: JSON.stringify(body) });
+/** Subscribe to a run's replayable SSE stream (GET). Resolves when the stream ends. */
+export async function streamEvents(runId: string, onMsg: (m: SseMsg) => void, signal?: AbortSignal) {
+  const res = await fetch(`/api/runs/${runId}/events`, { signal, headers: { authorization: `Bearer ${getToken()}` } });
   if (!res.ok || !res.body) { const d = await res.json().catch(() => ({})); throw new ApiError(res.status, d.error ?? res.statusText); }
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
   for (;;) {
@@ -22,7 +22,7 @@ export async function streamRun(path: string, body: unknown, onMsg: (m: SseMsg) 
     let i; while ((i = buf.indexOf('\n\n')) >= 0) {
       const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
       const ev = /^event: (.*)$/m.exec(chunk)?.[1]; const data = /^data: (.*)$/m.exec(chunk)?.[1];
-      if (ev && data) onMsg({ event: ev, data: JSON.parse(data) });
+      if (ev && data) { onMsg({ event: ev, data: JSON.parse(data) }); if (ev === 'end') return; }
     }
   }
 }

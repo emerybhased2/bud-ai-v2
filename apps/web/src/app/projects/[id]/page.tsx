@@ -3,10 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { api, getToken, streamRun, MODELS } from '@/lib/api';
+import { api, getToken, streamEvents, MODELS } from '@/lib/api';
 const Monaco = dynamic(() => import('@monaco-editor/react'), { ssr: false, loading: () => <div className="p-4 text-sm text-[var(--muted)]">Loading editor…</div> });
 
-type Item = { kind: 'user' | 'text' | 'tool' | 'error' | 'note'; text: string; tool?: string; done?: boolean; isError?: boolean; id?: string };
+type Item = { kind: 'user' | 'text' | 'tool' | 'error' | 'note' | 'approval'; text: string; tool?: string; done?: boolean; isError?: boolean; id?: string; stream?: boolean; decided?: 'approved' | 'denied' };
 const LANG: Record<string, string> = { ts: 'typescript', tsx: 'typescript', js: 'javascript', jsx: 'javascript', json: 'json', html: 'html', css: 'css', md: 'markdown', py: 'python', go: 'go', sql: 'sql', yml: 'yaml', yaml: 'yaml', sh: 'shell' };
 const langOf = (p: string) => LANG[p.split('.').pop() ?? ''] ?? 'plaintext';
 const VIEWPORTS = { desktop: '100%', tablet: '768px', mobile: '390px' } as const;
@@ -48,28 +48,52 @@ export default function Workbench() {
     setPreviewSrc(buildPreview(all));
   }
 
-  async function run(text: string, provider = prov, mdl = model) {
-    if (!text.trim() || running) return;
-    setRunning(true); setItems(i => [...i, { kind: 'user', text }]); setPrompt('');
-    const a = new AbortController(); ac.current = a;
-    try {
-      await streamRun(`/projects/${id}/runs`, { prompt: text, provider, model: mdl }, ({ event, data }) => {
-        if (event === 'run') runId.current = data.id;
-        else if (event === 'text') setItems(i => [...i, { kind: 'text', text: data.text }]);
-        else if (event === 'tool_start') setItems(i => [...i, { kind: 'tool', id: data.call.id, tool: data.call.name, text: summarize(data.call) }]);
-        else if (event === 'tool_result') setItems(i => i.map(x => x.id === data.call.id ? { ...x, done: true, isError: data.isError, text: x.text + (data.call.name === 'run_command' || data.isError ? `\n${data.result.slice(0, 1500)}` : '') } : x));
-        else if (event === 'approval_required') setItems(i => [...i, { kind: 'note', text: `⚠️ Blocked: ${data.reason} (needs approval — denied)` }]);
-        else if (event === 'error') setItems(i => [...i, { kind: 'error', text: data.error }]);
-        else if (event === 'done' && data.reason !== 'completed') setItems(i => [...i, { kind: 'note', text: `Run ended: ${data.reason}${data.error ? ` — ${data.error}` : ''}` }]);
-        else if (event === 'files_synced') { loadFiles(); open.forEach(p => readFile(p)); }
-      }, a.signal);
-    } catch (e: any) { if (e.name !== 'AbortError') setItems(i => [...i, { kind: 'error', text: e.message }]); }
+  /** Apply one server event to the chat transcript. */
+  const apply = useCallback(({ event, data }: { event: string; data: any }) => {
+    if (event === 'run') runId.current = data.id;
+    else if (event === 'text_delta') setItems(i => { const l = i.at(-1); return l?.kind === 'text' && l.stream ? [...i.slice(0, -1), { ...l, text: l.text + data.delta }] : [...i, { kind: 'text', text: data.delta, stream: true }]; });
+    else if (event === 'text') setItems(i => { const l = i.at(-1); return l?.kind === 'text' && l.stream ? [...i.slice(0, -1), { kind: 'text', text: data.text }] : [...i, { kind: 'text', text: data.text }]; });
+    else if (event === 'tool_start') setItems(i => [...i, { kind: 'tool', id: data.call.id, tool: data.call.name, text: summarize(data.call) }]);
+    else if (event === 'tool_result') setItems(i => i.map(x => x.id === data.call.id && x.kind === 'tool' ? { ...x, done: true, isError: data.isError, text: x.text + (data.call.name === 'run_command' || data.isError ? `\n${data.result.slice(0, 1500)}` : '') } : x));
+    else if (event === 'approval_required') setItems(i => [...i, { kind: 'approval', id: data.call.id, tool: data.call.name, text: `${data.call.args?.command ?? ''}\nReason: ${data.reason}` }]);
+    else if (event === 'retry') setItems(i => [...i, { kind: 'note', text: `Provider hiccup — retrying in ${Math.round(data.delayMs / 1000)}s (attempt ${data.attempt})` }]);
+    else if (event === 'error') setItems(i => [...i, { kind: 'error', text: data.error }]);
+    else if (event === 'done' && data.reason !== 'completed') setItems(i => [...i, { kind: 'note', text: `Run ended: ${data.reason}${data.error ? ` — ${data.error}` : ''}` }]);
+    else if (event === 'files_synced') { loadFiles(); open.forEach(p => readFile(p)); }
+  }, [loadFiles, open, readFile]);
+
+  async function watch(rid: string) {
+    setRunning(true); runId.current = rid; const a = new AbortController(); ac.current = a;
+    try { await streamEvents(rid, apply, a.signal); } catch (e: any) { if (e.name !== 'AbortError') setItems(i => [...i, { kind: 'error', text: e.message }]); }
     finally { setRunning(false); runId.current = null; loadFiles(); }
   }
-  function stop() { if (runId.current) api('POST', `/runs/${runId.current}/abort`).catch(() => {}); ac.current?.abort(); }
+  async function run(text: string, provider = prov, mdl = model) {
+    if (!text.trim() || running) return;
+    setItems(i => [...i, { kind: 'user', text }]); setPrompt('');
+    try { const { runId: rid } = await api('POST', `/projects/${id}/runs`, { prompt: text, provider, model: mdl }); await watch(rid); }
+    catch (e: any) { setItems(i => [...i, { kind: 'error', text: e.message }]); }
+  }
+  async function decide(callId: string, approve: boolean) {
+    if (!runId.current) return; await api('POST', `/runs/${runId.current}/approvals/${callId}`, { approve });
+    setItems(i => i.map(x => x.kind === 'approval' && x.id === callId ? { ...x, decided: approve ? 'approved' : 'denied' } : x));
+  }
+  function stop() { if (runId.current) api('POST', `/runs/${runId.current}/abort`).catch(() => {}); }
 
   useEffect(() => { if (!getToken()) router.replace('/login'); }, [router]);
   useEffect(() => { loadFiles().catch(() => {}); loadCps().catch(() => {}); }, [loadFiles, loadCps]);
+  useEffect(() => { // restore saved conversation (and re-attach to a run that is still going)
+    api('GET', `/projects/${id}/conversation`).then(async (c: any) => {
+      const out: Item[] = []; const results = new Map<string, any>();
+      for (const m of c.messages) if (m.role === 'tool') results.set(m.toolCallId, m);
+      for (const m of c.messages) {
+        if (m.role === 'user') out.push({ kind: 'user', text: m.content });
+        else if (m.role === 'assistant') { if (m.content) out.push({ kind: 'text', text: m.content }); for (const t of m.toolCalls ?? []) { const r = results.get(t.id); out.push({ kind: 'tool', id: t.id, tool: t.name, done: !!r, isError: r?.content?.startsWith('Error:'), text: summarize(t) + (t.name === 'run_command' && r ? `\n${r.content.slice(0, 1500)}` : '') }); } }
+      }
+      if (!sessionStorage.getItem(`bloom_initial_${id}`)) setItems(out);
+      if (c.activeRunId && !sessionStorage.getItem(`bloom_initial_${id}`)) { const r = await api('GET', `/runs/${c.activeRunId}`); setItems(i => [...i, { kind: 'user', text: r.prompt }]); watch(c.activeRunId); }
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
   useEffect(() => {
     if (started.current) return; started.current = true;
     const raw = sessionStorage.getItem(`bloom_initial_${id}`); if (!raw) return;
@@ -129,6 +153,8 @@ export default function Workbench() {
             {items.map((it, i) => it.kind === 'user' ? <div key={i} className="ml-6 rounded-lg bg-[var(--accent)]/20 p-2">{it.text}</div>
               : it.kind === 'text' ? <div key={i} className="whitespace-pre-wrap">{it.text}</div>
               : it.kind === 'tool' ? <pre key={i} className={`overflow-auto whitespace-pre-wrap rounded-lg border p-2 text-xs ${it.isError ? 'border-red-500/50' : 'border-[var(--line)]'}`}><b>{it.done ? (it.isError ? '✗' : '✓') : '⏳'} {it.tool}</b> {it.text}</pre>
+              : it.kind === 'approval' ? <div key={i} className="space-y-2 rounded-lg border border-yellow-500/50 bg-yellow-500/10 p-2 text-xs"><b>⚠️ Approval needed</b><pre className="whitespace-pre-wrap">{it.text}</pre>
+                  {it.decided ? <span>{it.decided}</span> : <div className="flex gap-2"><button className="btn !py-1" onClick={() => decide(it.id!, true)}>Approve</button><button className="btn-ghost" onClick={() => decide(it.id!, false)}>Deny</button></div>}</div>
               : <div key={i} className={`rounded-lg p-2 text-xs ${it.kind === 'error' ? 'bg-red-500/10 text-red-300' : 'bg-yellow-500/10 text-yellow-200'}`}>{it.text}</div>)}
             <div ref={chatEnd} />
           </div>
