@@ -5,6 +5,7 @@ import { z } from 'zod';
 import path from 'node:path';
 import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
+import { registerDeployRoutes } from './deploy-routes.js';
 import { registerGitRoutes } from './git-routes.js';
 import { registerIntegrationRoutes } from './integrations.js';
 import { registerAccountRoutes } from './account-routes.js';
@@ -21,7 +22,7 @@ export interface AppOptions { prisma?: PrismaClient; masterKey: string; provider
   /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
   /** Creates/attaches the project's workspace sandbox. Default per SANDBOX_DRIVER ('docker' persistent per-project container | 'process' dev only). */
   sandboxFactory?: WorkspaceFactory; previewDomain?: string; reapIntervalMs?: number;
-  mailer?: Mailer; fetchImpl?: typeof fetch; webOrigin?: string; apiOrigin?: string;
+  mailer?: Mailer; deployPollMs?: number; awsFactory?: any; fetchImpl?: typeof fetch; webOrigin?: string; apiOrigin?: string;
   redisUrl?: string; queueName?: string; /** run the queue worker inside this process (default true); set false when running `worker.ts` separately */ inlineWorker?: boolean }
 const RANK: Record<Role, number> = { VIEWER: 0, MEMBER: 1, ADMIN: 2, OWNER: 3 };
 const SESSION_DAYS = 14;
@@ -237,6 +238,7 @@ export async function buildApp(opts: AppOptions) {
   const fetchImpl = opts.fetchImpl ?? fetch; const apiOrigin = opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`;
   await registerIntegrationRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, webOrigin, apiOrigin, auth, requireRole, fail, audit });
   await registerGitRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, auth, projectFor: projectFor as any, requireRole, fail, audit });
+  await registerDeployRoutes(app, { prisma, redisUrl, redis, masterKey: opts.masterKey, fetchImpl, factory: sandboxFactory, queueName: opts.queueName, inlineWorker: opts.inlineWorker !== false, pollMs: opts.deployPollMs, aws: opts.awsFactory, auth, projectFor: projectFor as any, fail, audit });
   await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
   const dk = (args: string[]) => new Promise<string>(res => execFile('docker', args, (_e, out) => res(String(out ?? ''))));
   const reapMs = opts.reapIntervalMs ?? (driver === 'docker' ? 60_000 : 0);
