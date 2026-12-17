@@ -13,9 +13,10 @@ export default function Dashboard() {
   async function load(w: string) { setProjects(await api('GET', `/workspaces/${w}/projects`)); setKeys(await api('GET', `/workspaces/${w}/provider-keys`)); }
   useEffect(() => {
     if (!getToken()) { r.replace('/login'); return; }
-    api('GET', '/me').then(m => { setMe(m); setWid(m.workspaces[0].id); return load(m.workspaces[0].id); }).catch(x => setErr(x.message));
+    api('GET', '/me').then(m => { setMe(m); const w = m.workspaces.find((x: any) => x.id === localStorage.getItem('bloom_ws'))?.id ?? m.workspaces[0].id; setWid(w); return load(w); }).catch(x => setErr(x.message));
   }, [r]);
   const ws = me?.workspaces.find((w: any) => w.id === wid);
+  function switchWs(id: string) { setWid(id); localStorage.setItem('bloom_ws', id); load(id).catch(x => setErr(x.message)); }
 
   async function create(e: React.FormEvent) {
     e.preventDefault(); setErr('');
@@ -34,10 +35,13 @@ export default function Dashboard() {
       <header className="flex items-center justify-between">
         <h1 className="text-lg font-semibold">🌸 Bloom</h1>
         <div className="flex items-center gap-3 text-sm text-[var(--muted)]">
-          {ws && <span>{ws.name} · {ws.role} · {ws.credits} credits</span>}
+          {me && <select aria-label="Workspace" className="input !w-auto !py-1" value={wid} onChange={e => switchWs(e.target.value)}>{me.workspaces.map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>}
+          {ws && <span>{ws.role} · {ws.plan} · {ws.credits} credits</span>}
+          <Link href="/settings" className="btn-ghost">Settings</Link>
           <button className="btn-ghost" onClick={() => { api('POST', '/auth/logout').catch(() => {}); setToken(null); r.push('/login'); }}>Sign out</button>
         </div>
       </header>
+      {me && !me.emailVerified && <p className="rounded-lg bg-yellow-500/10 p-2 text-sm text-yellow-200">Please verify your email — check your inbox for the link.</p>}
       {err && <p role="alert" className="text-sm text-red-400">{err}</p>}
       <form onSubmit={create} className="panel space-y-3 p-5">
         <h2 className="font-medium">What do you want to build?</h2>

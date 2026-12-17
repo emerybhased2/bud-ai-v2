@@ -31,6 +31,7 @@ export default function Workbench() {
   const [view, setView] = useState<'code' | 'preview'>('code'); const [vp, setVp] = useState<keyof typeof VIEWPORTS>('desktop');
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [showTerm, setShowTerm] = useState(false); const [live, setLive] = useState<string | null>(null); const [port, setPort] = useState(3000); const [liveErr, setLiveErr] = useState('');
+  const [mode, setMode] = useState<'files' | 'content'>('files'); const [hits, setHits] = useState<{ path: string; line: number; text: string }[]>([]);
   const [cps, setCps] = useState<any[]>([]); const chatEnd = useRef<HTMLDivElement>(null);
   const started = useRef(false);
 
@@ -85,6 +86,7 @@ export default function Workbench() {
   useEffect(() => { if (!getToken()) router.replace('/login'); }, [router]);
   useEffect(() => { loadFiles().catch(() => {}); loadCps().catch(() => {}); }, [loadFiles, loadCps]);
   useEffect(() => { // restore saved conversation (and re-attach to a run that is still going)
+    const hadInitial = !!sessionStorage.getItem(`bloom_initial_${id}`); // the other effect consumes it, so read it now
     api('GET', `/projects/${id}/conversation`).then(async (c: any) => {
       const out: Item[] = []; const results = new Map<string, any>();
       for (const m of c.messages) if (m.role === 'tool') results.set(m.toolCallId, m);
@@ -92,8 +94,8 @@ export default function Workbench() {
         if (m.role === 'user') out.push({ kind: 'user', text: m.content });
         else if (m.role === 'assistant') { if (m.content) out.push({ kind: 'text', text: m.content }); for (const t of m.toolCalls ?? []) { const r = results.get(t.id); out.push({ kind: 'tool', id: t.id, tool: t.name, done: !!r, isError: r?.content?.startsWith('Error:'), text: summarize(t) + (t.name === 'run_command' && r ? `\n${r.content.slice(0, 1500)}` : '') }); } }
       }
-      if (!sessionStorage.getItem(`bloom_initial_${id}`)) setItems(out);
-      if (c.activeRunId && !sessionStorage.getItem(`bloom_initial_${id}`)) { const r = await api('GET', `/runs/${c.activeRunId}`); setItems(i => [...i, { kind: 'user', text: r.prompt }]); watch(c.activeRunId); }
+      if (!hadInitial) setItems(out);
+      if (c.activeRunId && !hadInitial && !runId.current) { const r = await api('GET', `/runs/${c.activeRunId}`); setItems(i => [...i, { kind: 'user', text: r.prompt }]); watch(c.activeRunId); }
     }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -110,6 +112,19 @@ export default function Workbench() {
 
   const shown = useMemo(() => files.filter(f => f.toLowerCase().includes(filter.toLowerCase())), [files, filter]);
 
+  async function newFile() {
+    const p = window.prompt('New file path (e.g. src/app.js)'); if (!p) return;
+    try { await api('PUT', `/projects/${id}/file`, { path: p, content: '' }); await loadFiles(); await openFile(p); } catch (e: any) { alert(e.message); }
+  }
+  async function renameFile(p: string) {
+    const n = window.prompt('Rename to', p); if (!n || n === p) return;
+    try { const f = await api('GET', `/projects/${id}/file?path=${encodeURIComponent(p)}`); await api('PUT', `/projects/${id}/file`, { path: n, content: buffers[p] ?? f.content }); await api('DELETE', `/projects/${id}/file?path=${encodeURIComponent(p)}`);
+      closeTab(p); setBuffers(b => { const { [p]: _, ...rest } = b; return rest; }); await loadFiles(); await openFile(n); } catch (e: any) { alert(e.message); }
+  }
+  async function deleteFile(p: string) {
+    if (!confirm(`Delete ${p}?`)) return; await api('DELETE', `/projects/${id}/file?path=${encodeURIComponent(p)}`); closeTab(p); await loadFiles();
+  }
+  useEffect(() => { if (mode !== 'content' || filter.length < 2) { setHits([]); return; } const t = setTimeout(() => api('GET', `/projects/${id}/search?q=${encodeURIComponent(filter)}`).then(setHits).catch(() => setHits([])), 250); return () => clearTimeout(t); }, [mode, filter, id]);
   async function makeCheckpoint() { await api('POST', `/projects/${id}/checkpoints`, { label: `Checkpoint ${new Date().toLocaleTimeString()}` }); loadCps(); }
   async function restore(cid: string) {
     if (!confirm('Restore this checkpoint? Current files will be replaced.')) return;
@@ -131,9 +146,12 @@ export default function Workbench() {
       </header>
       <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns: '220px 1fr 380px' }}>
         <aside className="overflow-auto border-r border-[var(--line)] p-2 text-sm">
-          <input className="input mb-2 !py-1" placeholder="Search files…" value={filter} onChange={e => setFilter(e.target.value)} />
-          {shown.length === 0 && <p className="p-2 text-[var(--muted)]">No files yet. Ask Bloom to build something →</p>}
-          {shown.map(f => <button key={f} onClick={() => openFile(f)} className={`block w-full truncate rounded px-2 py-1 text-left hover:bg-white/5 ${f === active ? 'bg-white/10' : ''}`} title={f}>{f}</button>)}
+          <div className="mb-2 flex gap-1"><input className="input !py-1" aria-label="Search" placeholder={mode === 'files' ? 'Filter files…' : 'Search in files…'} value={filter} onChange={e => setFilter(e.target.value)} />
+            <button className="btn-ghost" aria-label={mode === 'files' ? 'Switch to content search' : 'Switch to filename filter'} title="Toggle filename / content search" onClick={() => setMode(m => m === 'files' ? 'content' : 'files')}>{mode === 'files' ? 'Aa' : '⌕'}</button><button className="btn-ghost" aria-label="New file" onClick={newFile}>＋</button></div>
+          {mode === 'content' ? (hits.length === 0 ? <p className="p-2 text-[var(--muted)]">{filter.length < 2 ? 'Type 2+ characters' : 'No matches'}</p> : hits.map((h, i) => <button key={i} onClick={() => openFile(h.path)} className="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-white/5" title={h.text}><b>{h.path}:{h.line}</b> {h.text.trim()}</button>))
+          : <>{shown.length === 0 && <p className="p-2 text-[var(--muted)]">No files yet. Ask Bloom to build something →</p>}
+            {shown.map(f => <div key={f} className={`group flex items-center rounded hover:bg-white/5 ${f === active ? 'bg-white/10' : ''}`}><button onClick={() => openFile(f)} className="min-w-0 flex-1 truncate px-2 py-1 text-left" title={f}>{f}</button>
+              <button aria-label={`Rename ${f}`} className="hidden px-1 text-[var(--muted)] group-hover:block" onClick={() => renameFile(f)}>✎</button><button aria-label={`Delete ${f}`} className="hidden px-1 text-[var(--muted)] group-hover:block" onClick={() => deleteFile(f)}>🗑</button></div>)}</>}
         </aside>
         <main className="flex min-w-0 flex-col">
           {view === 'code' ? (<>

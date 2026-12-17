@@ -188,6 +188,19 @@ export async function buildApp(opts: AppOptions) {
     return { ok: true };
   });
 
+  app.get('/projects/:id/search', { preHandler: auth }, async (req) => {
+    const p = await projectFor(req, (req.params as any).id, 'VIEWER');
+    const { q, regex } = z.object({ q: z.string().min(1).max(200), regex: z.enum(['0', '1']).default('0') }).parse(req.query);
+    let re: RegExp; try { re = new RegExp(regex === '1' ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } catch { return fail(400, 'invalid regex'); }
+    const live = await liveWorkspace(p.id); if (live) await syncOut(prisma, p.id, live);
+    const out: { path: string; line: number; text: string }[] = [];
+    for (const f of await prisma.projectFile.findMany({ where: { projectId: p.id }, orderBy: { path: 'asc' } })) {
+      const ls = f.content.split('\n'); for (let i = 0; i < ls.length && out.length < 200; i++) if (re.test(ls[i])) out.push({ path: f.path, line: i + 1, text: ls[i].slice(0, 200) });
+      if (out.length >= 200) break;
+    }
+    return out;
+  });
+
   // ---- checkpoints
   app.post('/projects/:id/checkpoints', { preHandler: auth }, async (req, reply) => {
     const p = await projectFor(req, (req.params as any).id, 'MEMBER');

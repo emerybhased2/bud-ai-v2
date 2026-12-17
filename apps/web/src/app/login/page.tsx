@@ -1,6 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { api, setToken } from '@/lib/api';
 
 export default function Login() {
@@ -21,6 +22,8 @@ export default function Login() {
         <input className="input" type="password" required minLength={8} placeholder="Password (8+ chars)" value={password} onChange={e => setPassword(e.target.value)} />
         {err && <p role="alert" className="text-sm text-red-400">{err}</p>}
         <button className="btn w-full" disabled={busy}>{busy ? '…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
+        <a href="/api/auth/github" className="btn-ghost block w-full text-center">Continue with GitHub</a>
+        {mode === 'login' && <Link href="/forgot" className="block text-center text-sm text-[var(--muted)]">Forgot password?</Link>}
         <button type="button" className="w-full text-sm text-[var(--muted)]" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
           {mode === 'login' ? 'Need an account? Register' : 'Have an account? Sign in'}</button>
       </form>

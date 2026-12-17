@@ -89,6 +89,17 @@ describe('files + checkpoints', () => {
   });
 });
 
+describe('search', () => {
+  it('finds literal and regex matches within a project only', async () => {
+    const a = await reg('sa'); const b = await reg('sb'); const p = (await j('POST', `/workspaces/${a.workspaceId}/projects`, a.token, { name: 's' })).body;
+    await j('PUT', `/projects/${p.id}/file`, a.token, { path: 'x.ts', content: 'const a = foo(1);\nlet b = Foo.bar;' });
+    expect((await j('GET', `/projects/${p.id}/search?q=foo(`, a.token)).body).toEqual([{ path: 'x.ts', line: 1, text: 'const a = foo(1);' }]);
+    expect((await j('GET', `/projects/${p.id}/search?q=f%5Bo%5D%2B&regex=1`, a.token)).body).toHaveLength(2);
+    expect((await j('GET', `/projects/${p.id}/search?q=(&regex=1`, a.token)).status).toBe(400);
+    expect((await j('GET', `/projects/${p.id}/search?q=foo`, b.token)).status).toBe(404);
+  });
+});
+
 describe('provider keys + agent runs', () => {
   it('encrypts keys at rest and never returns them', async () => {
     const a = await reg('ka');

@@ -1,43 +1,75 @@
-// End-to-end: real Postgres + real API + real Next server + real browser. Only the LLM is a local OpenAI-compatible mock.
-import { spawn } from 'node:child_process'; import http from 'node:http'; import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-let chromium; try { ({ chromium } = await import('playwright')); } catch { ({ chromium } = require('playwright')); }
-const env = { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? 'postgresql://bloom:bloom@localhost:5432/bloom', MASTER_KEY: 'e2e-master-key-123456', PORT: '4000', OPENAI_BASE_URL: 'http://127.0.0.1:4199', API_URL: 'http://127.0.0.1:4000' };
-const procs = []; const sh = (cmd, args, cwd, e = env) => { const p = spawn(cmd, args, { cwd, env: e, stdio: 'pipe' }); p.stderr.on('data', d => process.env.E2E_DEBUG && process.stderr.write(d)); procs.push(p); return p; };
-const cleanup = () => procs.forEach(p => p.kill());
+// End-to-end: real Postgres + Redis + API + worker + Next server + Docker sandbox + real Chromium.
+// Only the LLM is a local OpenAI-compatible mock. Requires: postgres, redis, docker daemon with node:22-alpine, API built, web built.
+import { spawn } from 'node:child_process'; import http from 'node:http'; import { createRequire } from 'node:module'; import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import path from 'node:path';
+const require = createRequire(import.meta.url); const { chromium } = require('playwright');
+const env = { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? 'postgresql://bloom:bloom@localhost:5432/bloom', MASTER_KEY: 'e2e-master-key-123456', PORT: '4000', OPENAI_BASE_URL: 'http://127.0.0.1:4199',
+  SANDBOX_DRIVER: 'docker', WORKSPACES_DIR: mkdtempSync(path.join(tmpdir(), 'e2e-ws-')), WEB_ORIGIN: 'http://127.0.0.1:3100', API_ORIGIN: 'http://127.0.0.1:4000', NEXT_PUBLIC_API_WS: 'ws://127.0.0.1:4000' };
+const procs = []; let apiOut = '';
+const sh = (cmd, args, cwd, onOut) => { const p = spawn(cmd, args, { cwd, env, stdio: 'pipe' }); p.stdout.on('data', d => onOut?.(String(d))); p.stderr.on('data', d => process.env.E2E_DEBUG && process.stderr.write(d)); procs.push(p); return p; };
 const mock = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => {
-  const body = JSON.parse(b); const hasTool = body.messages.some(m => m.role === 'tool');
+  const body = JSON.parse(b); const msgs = body.messages; const lastUser = [...msgs].reverse().find(m => m.role === 'user')?.content ?? '';
+  const after = msgs.slice(msgs.lastIndexOf([...msgs].reverse().find(m => m.role === 'user')) ); const toolsDone = msgs.filter(m => m.role === 'tool').length; const lastUserIdx = msgs.map(m => m.role).lastIndexOf('user'); const doneSince = msgs.slice(lastUserIdx).filter(m => m.role === 'tool').length;
   const sse = (chunks) => { res.setHeader('content-type', 'text/event-stream'); for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`); res.end('data: [DONE]\n\n'); };
+  const call = (name, args) => sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: `c${doneSince}`, function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] }, { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } }]);
+  const say = (t) => sse([{ choices: [{ delta: { content: t.slice(0, 5) } }] }, { choices: [{ delta: { content: t.slice(5) }, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5 } }]);
   if (!body.stream) return res.end('{}');
-  if (hasTool) return sse([{ choices: [{ delta: { content: 'Built ' } }] }, { choices: [{ delta: { content: 'your page.' }, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5 } }]);
-  const args = JSON.stringify({ path: 'index.html', content: '<html><body><h1 id="hi">Hello from Bloom</h1></body></html>' });
-  sse([{ choices: [{ delta: { content: 'Creating index.html' } }] }, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write_file', arguments: args } }] }, finish_reason: 'tool_calls' }] }, { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } }]); }); }).listen(4199);
+  if (/server/i.test(lastUser)) { if (doneSince === 0) return call('write_file', { path: 'server.js', content: 'require("http").createServer((q,s)=>s.end("<h1>hello-preview</h1>")).listen(3000,"0.0.0.0")' }); if (doneSince === 1) return call('start_server', { command: 'node server.js', port: 3000 }); return say('Server is running.'); }
+  if (doneSince === 0) return call('write_file', { path: 'index.html', content: '<html><body><h1 id="hi">Hello from Bloom</h1></body></html>' });
+  return say('Built your page.'); }); }).listen(4199);
 const waitFor = async (url) => { for (let i = 0; i < 80; i++) { try { if ((await fetch(url)).status < 500) return; } catch {} await new Promise(r => setTimeout(r, 500)); } throw new Error('timeout ' + url); };
+const ok = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('✓', m); };
+const mailLink = async (re, sinceLen) => { for (let i = 0; i < 40; i++) { const m = re.exec(apiOut.slice(sinceLen)); if (m) return m[0]; await new Promise(r => setTimeout(r, 250)); } throw new Error('mail not found ' + re); };
 let code = 0;
 try {
-  sh('node', ['../api/dist/server.js'], '.'); sh('pnpm', ['exec', 'next', 'start', '-p', '3100'], '.');
+  sh('node', ['../api/dist/server.js'], '.', d => apiOut += d); sh('pnpm', ['exec', 'next', 'start', '-p', '3100'], '.');
   await waitFor('http://127.0.0.1:4000/health'); await waitFor('http://127.0.0.1:3100/login');
-  const browser = await chromium.launch(); const page = await browser.newPage();
-  const email = `e2e${Date.now()}@x.dev`; const ok = (c, m) => { if (!c) throw new Error('FAIL: ' + m); console.log('✓', m); };
-  await page.goto('http://127.0.0.1:3100/'); await page.waitForURL('**/login');
+  const browser = await chromium.launch(); const page = await browser.newPage(); page.on('dialog', d => d.accept(d.defaultValue() || 'notes/todo.md'));
+  const email = `e2e${Date.now()}@x.dev`; const WEB = 'http://127.0.0.1:3100';
+  await page.goto(`${WEB}/`); await page.waitForURL('**/login');
   await page.getByText('Need an account? Register').click();
   await page.getByPlaceholder('Email').fill(email); await page.getByPlaceholder(/Password/).fill('password123'); await page.getByRole('button', { name: 'Create account' }).click();
   await page.waitForURL('**/dashboard'); ok(true, 'register → dashboard');
-  await page.getByPlaceholder('A todo app').fill('Make a hello page');
-  await page.getByRole('combobox').first().selectOption('openai');
-  await page.getByPlaceholder(/API key/).first().fill('sk-e2e-key-1234567890'); await page.getByRole('button', { name: 'Save key' }).click();
-  await page.getByPlaceholder(/API key/).waitFor({ state: 'detached' }); ok(true, 'key saved (input gone)');
+  // email verification
+  const vlink = await mailLink(/http:\/\/127\.0\.0\.1:3100\/verify\?token=[\w-]+/, 0); await page.goto(vlink); await page.getByText('Email verified').waitFor(); ok(true, 'email verification link works');
+  await page.goto(`${WEB}/dashboard`);
+  // settings: provider key + workspace rename
+  await page.getByRole('link', { name: 'Settings' }).click(); await page.waitForURL('**/settings');
+  await page.getByRole('button', { name: 'Workspace' }).click(); await page.getByLabel('Workspace name').fill('E2E Space'); await page.getByRole('button', { name: 'Rename' }).click(); await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Providers' }).click(); await page.getByPlaceholder('API key').nth(0).fill('sk-e2e-key-1234567890'); await page.getByRole('button', { name: 'Save' }).nth(0).click();
+  await page.getByText('configured (…7890)').waitFor(); ok(true, 'settings: workspace rename + provider key saved (hint only)');
+  await page.getByRole('button', { name: 'Billing' }).click(); await page.getByText('Plan: Free').waitFor(); ok(true, 'billing tab shows plan/usage');
+  await page.goto(`${WEB}/dashboard`);
+  await page.getByPlaceholder('A todo app').fill('Make a hello page'); await page.getByRole('combobox').nth(1).selectOption('openai');
   await page.getByRole('button', { name: 'Build it' }).click();
   await page.waitForURL('**/projects/*'); ok(true, 'project created, workbench open');
-  await page.getByText('Built your page.').waitFor({ timeout: 20000 }); ok(true, 'agent response streamed to chat');
+  await page.getByText('Built your page.').waitFor({ timeout: 40000 }); ok(true, 'agent response streamed to chat (queued run via BullMQ)');
   await page.getByText('✓ write_file').waitFor(); ok(true, 'tool activity shown');
-  await page.getByRole('button', { name: 'index.html' }).click(); ok(true, 'file appears in explorer & opens');
-  await page.locator('.monaco-editor').waitFor({ timeout: 20000 }).then(() => ok(true, 'Monaco rendered')).catch(() => console.log('⚠ Monaco did not render (CDN blocked?)'));
+  await page.getByRole('button', { name: 'index.html', exact: true }).click();
+  await page.locator('.monaco-editor').waitFor({ timeout: 20000 }); ok(true, 'Monaco rendered');
   await page.getByRole('button', { name: 'Preview' }).click();
-  const fr = page.frameLocator('iframe[title=preview]'); await fr.locator('#hi').waitFor(); ok((await fr.locator('#hi').textContent()) === 'Hello from Bloom', 'preview renders generated page');
+  const fr = page.frameLocator('iframe[title=preview]'); await fr.locator('#hi').waitFor(); ok((await fr.locator('#hi').textContent()) === 'Hello from Bloom', 'static preview renders generated page');
   await page.getByRole('button', { name: 'mobile' }).click(); ok(Math.round((await page.locator('iframe[title=preview]').boundingBox()).width) <= 390, 'mobile viewport width');
+  await page.getByRole('button', { name: 'Code' }).click();
+  // file ops + content search
+  await page.getByLabel('New file').click(); await page.getByRole('button', { name: 'notes/todo.md', exact: true }).waitFor(); ok(true, 'new file created');
+  await page.getByRole('textbox', { name: 'Search' }).fill('Hello from'); await page.getByRole('button', { name: 'Switch to content search' }).click(); await page.getByText('index.html:1').waitFor(); ok(true, 'content search finds text');
+  await page.getByRole('textbox', { name: 'Search' }).fill(''); await page.getByRole('button', { name: 'Switch to filename filter' }).click();
+  // second run: dev server + terminal + live preview
+  await page.getByPlaceholder('Ask Bloom').fill('Start a server on port 3000'); await page.getByRole('button', { name: /Send/ }).click();
+  await page.getByText('Server is running.').waitFor({ timeout: 90000 }); ok(true, 'agent started a dev server inside the container (start_server)');
+  await page.getByRole('button', { name: 'Terminal' }).click(); await page.getByText('Terminal · open').waitFor({ timeout: 30000 }); ok(true, 'terminal websocket connected');
+  await page.locator('.xterm-helper-textarea').focus(); await page.waitForTimeout(800); await page.keyboard.type('ls && echo TERM-$((20+22))\n');
+  await page.locator('.xterm-rows').getByText(/TERM-42/).first().waitFor({ timeout: 20000 }); ok((await page.locator('.xterm-rows').innerText()).includes('server.js'), 'xterm shows live shell output from the container');
+  await page.getByRole('button', { name: 'Preview' }).click(); await page.getByRole('button', { name: 'Live (dev server)' }).click();
+  const live = page.frameLocator('iframe[title="live preview"]'); await live.getByText('hello-preview').waitFor({ timeout: 20000 }); ok(true, 'live preview proxies the running dev server');
+  await page.getByRole('button', { name: 'Code' }).click(); await page.locator('.xterm-helper-textarea').focus(); await page.keyboard.type('echo made-in-terminal > from_term.txt\n'); await page.waitForTimeout(4500);
+  await page.reload(); await page.getByRole('button', { name: 'from_term.txt', exact: true }).waitFor({ timeout: 15000 }); ok(true, 'terminal-created file synced back to project');
+  await page.getByText('Built your page.').first().waitFor({ timeout: 15000 }); ok(true, 'conversation restored after reload');
   await page.getByRole('button', { name: '＋ Checkpoint' }).click(); await page.waitForTimeout(500);
   ok((await page.getByLabel('Restore checkpoint').locator('option').count()) === 2, 'checkpoint created');
-  await page.reload(); await page.getByText('Built your page.').waitFor({ timeout: 15000 }); ok(true, 'conversation restored after reload');
+  // password reset
+  const before = apiOut.length; await page.evaluate(() => localStorage.clear()); await page.goto(`${WEB}/forgot`); await page.getByPlaceholder('Email').fill(email); await page.getByRole('button', { name: 'Send reset link' }).click();
+  const rlink = await mailLink(/http:\/\/127\.0\.0\.1:3100\/reset\?token=[\w-]+/, before); await page.goto(rlink); await page.getByPlaceholder(/New password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Update password' }).click(); await page.waitForURL('**/login');
+  await page.getByPlaceholder('Email').fill(email); await page.getByPlaceholder(/Password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Sign in' }).click(); await page.waitForURL('**/dashboard'); ok(true, 'password reset → login with new password');
   await browser.close();
-} catch (e) { console.error(e); code = 1; } finally { cleanup(); mock.close(); process.exit(code); }
+} catch (e) { console.error(e); code = 1; } finally { procs.forEach(p => p.kill()); mock.close(); try { (await import('node:child_process')).execSync("docker ps -aq --filter label=bloom=1 | xargs -r docker rm -f", { stdio: 'ignore' }); } catch {} process.exit(code); }
