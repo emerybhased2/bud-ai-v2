@@ -56,6 +56,7 @@ const MAX_OUT = 64 * 1024;
  */
 export class ProcessSandbox implements SandboxDriver {
   readonly kind: string = 'process-dev';
+  readonly ignoreDirs: Set<string> = new Set(['node_modules', '.git', '.next', 'dist', 'build', '.cache', '__pycache__', '.venv', 'target', '.turbo']);
   constructor(readonly root: string) {}
   async init() { await fs.mkdir(this.root, { recursive: true }); return this; }
   async readFile(rel: string) { return fs.readFile(await confine(this.root, rel), 'utf8'); }
@@ -64,7 +65,7 @@ export class ProcessSandbox implements SandboxDriver {
   async listFiles(rel = '.') {
     const base = await confine(this.root, rel); const out: string[] = [];
     const walk = async (d: string) => { for (const e of await fs.readdir(d, { withFileTypes: true })) {
-      if (e.name === 'node_modules' || e.name === '.git') continue;
+      if (this.ignoreDirs.has(e.name)) continue;
       const full = path.join(d, e.name);
       if (e.isDirectory()) await walk(full); else if (e.isFile()) out.push(path.relative(this.root, full)); } };
     await walk(base); return out.sort();

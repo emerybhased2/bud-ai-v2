@@ -2,15 +2,20 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
+import path from 'node:path';
 import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
+import { registerWorkspaceRoutes, reapIdleWorkspaces } from './workspace-routes.js';
+import { syncIn, syncOut, usedKey, workspacesDir, type WorkspaceFactory } from './workspace.js';
+import { execFile } from 'node:child_process';
 import { createRunQueue, startWorker, newRedis, emit, keys, type RunJob, type SandboxLike } from './runner.js';
 import { ProcessSandbox, DockerSandbox } from '@bloom/sandbox';
 import { hashPassword, verifyPassword, newToken, sha256, encryptSecret, decryptSecret } from './crypto.js';
 
 export interface AppOptions { prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean;
   /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
-  sandboxFactory?: (dir: string) => Promise<SandboxLike>;
+  /** Creates/attaches the project's workspace sandbox. Default per SANDBOX_DRIVER ('docker' persistent per-project container | 'process' dev only). */
+  sandboxFactory?: WorkspaceFactory; previewDomain?: string; reapIntervalMs?: number;
   redisUrl?: string; queueName?: string; /** run the queue worker inside this process (default true); set false when running `worker.ts` separately */ inlineWorker?: boolean }
 const RANK: Record<Role, number> = { VIEWER: 0, MEMBER: 1, ADMIN: 2, OWNER: 3 };
 const SESSION_DAYS = 14;
@@ -21,11 +26,12 @@ declare module 'fastify' { interface FastifyRequest { userId?: string } }
 export async function buildApp(opts: AppOptions) {
   const prisma = opts.prisma ?? new PrismaClient();
   const providerFor = opts.providerFor ?? getProvider;
+  let redisRef: ReturnType<typeof newRedis> | undefined; const redisClient = () => redisRef!;
   const driver = process.env.SANDBOX_DRIVER ?? 'process';
   if (!opts.sandboxFactory && driver !== 'docker' && process.env.NODE_ENV === 'production' && process.env.ALLOW_INSECURE_SANDBOX !== '1')
     throw new Error('Refusing to run untrusted code without isolation: set SANDBOX_DRIVER=docker (or ALLOW_INSECURE_SANDBOX=1 to override)');
-  const sandboxFactory = opts.sandboxFactory ?? (async (dir: string) => driver === 'docker'
-    ? new DockerSandbox(dir, { image: process.env.SANDBOX_IMAGE, network: process.env.SANDBOX_NETWORK === 'egress' ? 'egress' : 'none' }).start()
+  const sandboxFactory: WorkspaceFactory = opts.sandboxFactory ?? (async (dir, projectId) => driver === 'docker'
+    ? new DockerSandbox(dir, { name: `bloom-p-${projectId}`, image: process.env.SANDBOX_IMAGE, network: process.env.SANDBOX_NETWORK === 'egress' ? 'egress' : 'internal' }).start()
     : new ProcessSandbox(dir).init());
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 5 * 1024 * 1024 });
   await app.register(cors, { origin: process.env.WEB_ORIGIN ?? false, credentials: true });
@@ -58,6 +64,11 @@ export async function buildApp(opts: AppOptions) {
   const audit = (workspaceId: string, userId: string | undefined, action: string, detail?: object) =>
     prisma.auditLog.create({ data: { workspaceId, userId, action, detail } }).catch(() => {});
 
+  /** If the project's workspace is live (terminal/agent/preview), keep it and the DB coherent. */
+  async function liveWorkspace(projectId: string) {
+    if (!(await redisClient().exists(usedKey(projectId)))) return null;
+    return sandboxFactory(path.join(workspacesDir(), projectId), projectId).catch(() => null);
+  }
   async function newSession(userId: string) {
     const token = newToken();
     await prisma.session.create({ data: { userId, tokenHash: sha256(token), expiresAt: new Date(Date.now() + SESSION_DAYS * 864e5) } });
@@ -132,11 +143,13 @@ export async function buildApp(opts: AppOptions) {
   // ---- files
   app.get('/projects/:id/files', { preHandler: auth }, async (req) => {
     const p = await projectFor(req, (req.params as any).id, 'VIEWER');
+    const live = await liveWorkspace(p.id); if (live) await syncOut(prisma, p.id, live);
     return (await prisma.projectFile.findMany({ where: { projectId: p.id }, select: { path: true, updatedAt: true }, orderBy: { path: 'asc' } }));
   });
   app.get('/projects/:id/file', { preHandler: auth }, async (req) => {
     const p = await projectFor(req, (req.params as any).id, 'VIEWER');
     const path_ = safePath.parse((req.query as any).path);
+    const live = await liveWorkspace(p.id); if (live) await syncOut(prisma, p.id, live);
     const f = await prisma.projectFile.findUnique({ where: { projectId_path: { projectId: p.id, path: path_ } } });
     return f ? { path: f.path, content: f.content } : fail(404, 'not found');
   });
@@ -144,11 +157,16 @@ export async function buildApp(opts: AppOptions) {
     const p = await projectFor(req, (req.params as any).id, 'MEMBER');
     const b = z.object({ path: safePath, content: z.string().max(2_000_000) }).parse(req.body);
     await prisma.projectFile.upsert({ where: { projectId_path: { projectId: p.id, path: b.path } }, create: { projectId: p.id, ...b }, update: { content: b.content } });
-    await prisma.project.update({ where: { id: p.id }, data: {} }); return { ok: true };
+    await prisma.project.update({ where: { id: p.id }, data: {} });
+    const live = await liveWorkspace(p.id); if (live) await live.writeFile(b.path, b.content);
+    return { ok: true };
   });
   app.delete('/projects/:id/file', { preHandler: auth }, async (req) => {
     const p = await projectFor(req, (req.params as any).id, 'MEMBER');
-    await prisma.projectFile.deleteMany({ where: { projectId: p.id, path: safePath.parse((req.query as any).path) } }); return { ok: true };
+    const fp = safePath.parse((req.query as any).path);
+    await prisma.projectFile.deleteMany({ where: { projectId: p.id, path: fp } });
+    const live = await liveWorkspace(p.id); if (live) await live.deleteFile(fp);
+    return { ok: true };
   });
 
   // ---- checkpoints
@@ -169,14 +187,22 @@ export async function buildApp(opts: AppOptions) {
     const snap = c.snapshot as Record<string, string>;
     await prisma.$transaction([prisma.projectFile.deleteMany({ where: { projectId: p.id } }),
       prisma.projectFile.createMany({ data: Object.entries(snap).map(([path, content]) => ({ projectId: p.id, path, content })) })]);
+    const live = await liveWorkspace(p.id);
+    if (live) { for (const f of await live.listFiles()) if (f !== '.bloom-synced') await live.deleteFile(f); await syncIn(prisma, p.id, live); }
     await audit(p.workspaceId, req.userId, 'checkpoint.restore', { id: c.id }); return { ok: true, files: Object.keys(snap).length };
   });
 
   // ---- agent runs: queued (BullMQ), events replayable from a Redis stream
   const redisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
-  const redis = newRedis(redisUrl); const queue = createRunQueue(redis, opts.queueName);
+  redisRef = newRedis(redisUrl); const redis = redisRef; const queue = createRunQueue(redis, opts.queueName);
   const inline = opts.inlineWorker !== false ? startWorker({ queueName: opts.queueName, prisma, redisUrl, masterKey: opts.masterKey, providerFor, sandboxFactory }) : undefined;
   app.addHook('onClose', async () => { await inline?.close(); await queue.close(); redis.disconnect(); });
+
+  await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
+  const dk = (args: string[]) => new Promise<string>(res => execFile('docker', args, (_e, out) => res(String(out ?? ''))));
+  const reapMs = opts.reapIntervalMs ?? (driver === 'docker' ? 60_000 : 0);
+  const reaper = reapMs > 0 ? setInterval(() => void reapIdleWorkspaces(redis, dk).catch(() => {}), reapMs) : undefined;
+  app.addHook('onClose', async () => { if (reaper) clearInterval(reaper); });
 
   async function runFor(req: FastifyRequest, runId: string, min: Role) {
     const run = await prisma.agentRun.findUnique({ where: { id: runId } }); if (!run) return fail(404, 'not found');

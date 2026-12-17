@@ -17,9 +17,15 @@
     "@bloom/sandbox": "workspace:*",
     "@fastify/cors": "^10.0.0",
     "@fastify/rate-limit": "^10.0.0",
+    "@fastify/websocket": "^11.3.8",
     "bullmq": "^6.7.15",
     "fastify": "^5.2.0",
     "ioredis": "^6.2.0",
+    "node-pty": "^1.1.0",
     "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2",
+    "ws": "^8.23.3"
   }
 }

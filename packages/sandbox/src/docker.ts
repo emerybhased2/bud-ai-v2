@@ -6,8 +6,10 @@ import { ProcessSandbox, confine, type ExecResult } from './base.js';
 
 export interface DockerOptions {
   image?: string;
-  /** 'none' = no network (default). 'egress' = default bridge network (needed for npm/pip installs). */
-  network?: 'none' | 'egress';
+  /** 'none' = no network (default). 'internal' = isolated docker network the host can reach but with no internet (previews). 'egress' = default bridge (npm/pip installs). */
+  network?: 'none' | 'internal' | 'egress';
+  /** Fixed container name => persistent per-project container reused across runs/terminals. */
+  name?: string;
   memory?: string; cpus?: string; pidsLimit?: number;
   /** extra `docker run` args are intentionally NOT supported: hardening flags below cannot be overridden. */
 }
@@ -29,19 +31,25 @@ export async function dockerAvailable() { return (await docker(['info', '--forma
  */
 export class DockerSandbox extends ProcessSandbox {
   override readonly kind = 'docker';
-  readonly container = `bloom-${randomBytes(6).toString('hex')}`;
+  get persistent() { return !!this.o.name; }
+  readonly container: string;
   private started = false;
   constructor(root: string, private o: DockerOptions = {}) {
-    super(root);
+    super(root); this.container = o.name ?? `bloom-${randomBytes(6).toString('hex')}`;
     if (o.image && !IMAGE_RE.test(o.image)) throw new Error(`Invalid image name: ${o.image}`);
   }
   async start() {
     await fs.mkdir(this.root, { recursive: true, mode: 0o777 }); await fs.chmod(this.root, 0o777);
     const o = this.o; const runtime = process.env.DOCKER_RUNTIME;
+    if (o.name) { // persistent: reuse a running container, restart a stopped one
+      const st = await docker(['inspect', '-f', '{{.State.Status}}', this.container]);
+      if (st.code === 0) { if (st.stdout.trim() !== 'running') await docker(['start', this.container]); this.started = true; return this; }
+    }
+    if (o.network === 'internal') { const n = await docker(['network', 'inspect', 'bloom-internal']); if (n.code !== 0) await docker(['network', 'create', '--internal', 'bloom-internal']); }
     const args = ['run', '-d', '--init', '--name', this.container, '--label', 'bloom=1',
       '--user', `${UID}:${UID}`, '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
       '--tmpfs', '/tmp:rw,nosuid,size=256m', '--memory', o.memory ?? '1g', '--memory-swap', o.memory ?? '1g', '--cpus', o.cpus ?? '1', '--pids-limit', String(o.pidsLimit ?? 256),
-      '--network', o.network === 'egress' ? 'bridge' : 'none', '-e', 'HOME=/tmp', '-e', 'CI=1',
+      '--network', o.network === 'egress' ? 'bridge' : o.network === 'internal' ? 'bloom-internal' : 'none', '-e', 'HOME=/tmp', '-e', 'CI=1',
       ...(runtime ? ['--runtime', runtime] : []),
       '-v', `${await fs.realpath(this.root)}:/workspace:rw`, '-w', '/workspace',
       o.image ?? 'node:22-alpine', 'sleep', 'infinity'];
@@ -84,6 +92,12 @@ export class DockerSandbox extends ProcessSandbox {
    * --init reaps zombies). /workspace persists. Side effect: background processes (e.g. a dev server) are stopped too.
    */
   private async killAll() { await docker(['restart', '-t', '0', this.container], 30_000); }
+  /** IP of the container on its docker network (for the preview proxy). */
+  async ip(): Promise<string | null> {
+    const r = await docker(['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', this.container]); const v = r.stdout.trim(); return r.code === 0 && v ? v : null;
+  }
+  /** argv for an interactive shell (use with a PTY). */
+  shellArgs(): string[] { return ['exec', '-it', '-u', `${UID}`, '-w', '/workspace', '-e', 'TERM=xterm-256color', this.container, 'sh']; }
   async destroy(removeFiles = false) {
     await docker(['rm', '-f', this.container], 30_000); this.started = false;
     if (removeFiles) await fs.rm(this.root, { recursive: true, force: true });

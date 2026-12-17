@@ -1,17 +1,15 @@
 import { Queue, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type { PrismaClient } from '@bloom/db';
 import type { Message, Provider } from '@bloom/ai';
 import { runAgent, type AgentEvent } from '@bloom/agent';
 import type { SandboxDriver } from '@bloom/sandbox';
 import { decryptSecret } from './crypto.js';
+import { openWorkspace, syncOut, type WorkspaceFactory } from './workspace.js';
 
 export type SandboxLike = SandboxDriver & { destroy?: () => Promise<void> };
 export interface RunJob { runId: string; projectId: string; workspaceId: string; userId: string; conversationId: string; prompt: string; provider: string; model: string; maxSteps: number }
-export interface RunnerDeps { prisma: PrismaClient; redisUrl: string; masterKey: string; providerFor: (id: string) => Provider; sandboxFactory: (dir: string) => Promise<SandboxLike>; concurrency?: number; queueName?: string }
+export interface RunnerDeps { prisma: PrismaClient; redisUrl: string; masterKey: string; providerFor: (id: string) => Provider; sandboxFactory: WorkspaceFactory; concurrency?: number; queueName?: string }
 
 export const QUEUE = 'agent-runs';
 export const keys = {
@@ -39,17 +37,14 @@ async function processRun(job: Job<RunJob>, d: RunnerDeps, r: Redis) {
   const poll = setInterval(async () => { if (await r.exists(keys.abort(j.runId))) ac.abort(); }, 400);
   const blocking = r.duplicate(); // dedicated connection for BLPOP
   const send = (e: string, data: unknown) => emit(r, j.runId, e, data);
-  let sb: SandboxLike | undefined; let dir = '';
+  let sb: (SandboxLike & { persistent?: boolean }) | undefined;
   let status: 'COMPLETED' | 'FAILED' | 'ABORTED' | 'MAX_STEPS' = 'FAILED', steps = 0, error: string | undefined, inTok = 0, outTok = 0;
   const keyRow = await prisma.providerKey.findUnique({ where: { workspaceId_provider: { workspaceId: j.workspaceId, provider: j.provider } } });
   const apiKey = keyRow ? decryptSecret(keyRow.encrypted, d.masterKey) : '';
   const audit = (action: string, detail?: object) => prisma.auditLog.create({ data: { workspaceId: j.workspaceId, userId: j.userId, action, detail } }).catch(() => {});
   try {
     if (!keyRow) throw new Error(`no ${j.provider} API key configured`);
-    dir = await mkdtemp(path.join(tmpdir(), 'bloom-run-'));
-    sb = await d.sandboxFactory(dir);
-    const before = await prisma.projectFile.findMany({ where: { projectId: j.projectId } });
-    for (const f of before) await sb.writeFile(f.path, f.content);
+    sb = await openWorkspace({ prisma, redis: r, factory: d.sandboxFactory }, j.projectId);
     const hist = await prisma.chatMessage.findMany({ where: { conversationId: j.conversationId }, orderBy: { createdAt: 'asc' } });
     const history = hist.map(h => h.data as unknown as Message);
 
@@ -71,21 +66,13 @@ async function processRun(job: Job<RunJob>, d: RunnerDeps, r: Redis) {
     // persist conversation (new messages only)
     const fresh = res.messages.slice(history.length);
     await prisma.chatMessage.createMany({ data: fresh.map((m, i) => ({ conversationId: j.conversationId, data: m as any, createdAt: new Date(Date.now() + i) })) });
-    // sync sandbox -> DB
-    const after = new Map<string, string>(); for (const f of await sb.listFiles()) { try { after.set(f, await sb.readFile(f)); } catch { /* unreadable/binary */ } }
-    const beforeMap = new Map(before.map(f => [f.path, f.content]));
-    const deletes = [...beforeMap.keys()].filter(k => !after.has(k));
-    const changed = [...after].filter(([k, v]) => beforeMap.get(k) !== v && Buffer.byteLength(v) < 2_000_000);
-    await prisma.$transaction([
-      prisma.projectFile.deleteMany({ where: { projectId: j.projectId, path: { in: deletes } } }),
-      ...changed.map(([p, content]) => prisma.projectFile.upsert({ where: { projectId_path: { projectId: j.projectId, path: p } }, create: { projectId: j.projectId, path: p, content }, update: { content } })),
-    ]);
-    await send('files_synced', { changed: changed.map(c => c[0]), deleted: deletes });
+    const { changed, deleted } = await syncOut(prisma, j.projectId, sb);
+    await send('files_synced', { changed, deleted });
   } catch (e: any) {
     error = String(e.message).replaceAll(apiKey || '\0', '[REDACTED]'); await send('error', { error });
   } finally {
     clearInterval(poll); blocking.disconnect();
-    await sb?.destroy?.().catch(() => {}); if (dir) await rm(dir, { recursive: true, force: true });
+    if (sb && !sb.persistent) await sb.destroy?.().catch(() => {});
     const cost = Math.max(1, Math.ceil((inTok + outTok) / 1000));
     await prisma.$transaction([
       prisma.agentRun.update({ where: { id: j.runId }, data: { status, steps, error, finishedAt: new Date() } }),
