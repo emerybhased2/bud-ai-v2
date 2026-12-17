@@ -18,7 +18,7 @@ Legend: ⬜ Not started · 🔄 In progress · ✅ Completed · ⚠️ Blocked �
 | 8 | Repo, docs, milestones | 🔄 | this file |
 
 ## Phase 2 — Core platform
-| 9 | pnpm/Turborepo monorepo | 🔄 | |
+| 9 | pnpm/Turborepo monorepo | ✅ | pnpm workspaces + turbo.json; `pnpm -r build/test` pass |
 | 10 | Next.js frontend | ⬜ | |
 | 11 | Auth (register/login/reset/OAuth) | ⬜ | |
 | 12 | Profiles/workspaces/settings | ⬜ | |
@@ -38,20 +38,21 @@ Legend: ⬜ Not started · 🔄 In progress · ✅ Completed · ⚠️ Blocked �
 | 24 | Streaming/history/checkpoints | ⬜ | |
 
 ## Phase 4 — AI engine
-| 25 | Unified provider layer | ⬜ | |
+| 25 | Unified provider layer | 🔄 | `packages/ai`: OpenAI/Anthropic/Gemini chat+tool-calling, unit-tested against mocked HTTP. **Not yet verified against live APIs (no keys); no streaming yet.** |
 | 26 | BYOK encrypted keys | ⬜ | |
 | 27 | Provider-subscription auth (authorized only) | ⬜ | |
-| 28 | Autonomous agent loop | ⬜ | |
+| 28 | Autonomous agent loop | 🔄 | `packages/agent`: plan/act/observe loop, tools, max steps, abort. Needs API wiring + persistence. |
 | 29 | Repo inspection/context | ⬜ | |
-| 30 | File create/edit/delete/patch | ⬜ | |
-| 31 | Command execution | ⬜ | |
+| 30 | File create/edit/delete/patch | 🔄 | tools implemented in agent; no UI/DB yet |
+| 31 | Command execution | 🔄 | `packages/sandbox` ProcessSandbox (dev only, NOT isolation); Docker driver pending (no daemon here) |
 | 32 | Orchestration/retries/approvals | ⬜ | |
 
 ## Phases 5–8 (Tasks 33–64): ⬜ all not started
 33 generator · 34 frontend gen · 35 backend gen · 36 DB gen · 37 auth gen · 38 payments gen · 39 specialized gen · 40 validation · 41 isolated envs · 42 containers · 43 persistent terminals · 44 preview service · 45 visual inspection · 46 Git · 47 ZIP/GitHub sync · 48 deploy · 49 browser agent · 50 skills · 51 integrations · 52 desktop daemon · 53 machine registration · 54 memory · 55 automations · 56 Telegram/SMS · 57 hardening · 58 multi-tenant RBAC · 59 secrets/prompt-injection · 60 audit/approvals · 61 evals · 62 e2e tests · 63 perf/DR · 64 launch
 
 ## Records
-- **Completed:** none yet
+- **Completed:** Task 9
+- **Next:** Task 13 (Prisma schema on local Postgres 16), then Fastify API (auth, projects, SSE agent runs), then Next.js workbench
 - **Known bugs:** none yet
 - **Architectural decisions:** see `docs/adr/`
 - **Environment findings (this container):** Node 22, pnpm 10, Python 3.13, PostgreSQL 16 + Redis installed locally (usable for tests); **Docker daemon not available** → container sandbox (Tasks 41/42/57) cannot be verified here; no API keys present.
