@@ -8,10 +8,12 @@ import path from 'node:path';
 import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
 import { runAgent } from '@bloom/agent';
-import { ProcessSandbox } from '@bloom/sandbox';
+import { ProcessSandbox, DockerSandbox, type SandboxDriver } from '@bloom/sandbox';
 import { hashPassword, verifyPassword, newToken, sha256, encryptSecret, decryptSecret } from './crypto.js';
 
-export interface AppOptions { prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean }
+export interface AppOptions { prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean;
+  /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
+  sandboxFactory?: (dir: string) => Promise<SandboxDriver & { destroy?: () => Promise<void> }> }
 const RANK: Record<Role, number> = { VIEWER: 0, MEMBER: 1, ADMIN: 2, OWNER: 3 };
 const SESSION_DAYS = 14;
 const safePath = z.string().min(1).max(300).refine(p => !p.startsWith('/') && !p.split('/').includes('..') && !p.includes('\0'), 'invalid path');
@@ -21,6 +23,12 @@ declare module 'fastify' { interface FastifyRequest { userId?: string } }
 export async function buildApp(opts: AppOptions) {
   const prisma = opts.prisma ?? new PrismaClient();
   const providerFor = opts.providerFor ?? getProvider;
+  const driver = process.env.SANDBOX_DRIVER ?? 'process';
+  if (!opts.sandboxFactory && driver !== 'docker' && process.env.NODE_ENV === 'production' && process.env.ALLOW_INSECURE_SANDBOX !== '1')
+    throw new Error('Refusing to run untrusted code without isolation: set SANDBOX_DRIVER=docker (or ALLOW_INSECURE_SANDBOX=1 to override)');
+  const sandboxFactory = opts.sandboxFactory ?? (async (dir: string) => driver === 'docker'
+    ? new DockerSandbox(dir, { image: process.env.SANDBOX_IMAGE, network: process.env.SANDBOX_NETWORK === 'egress' ? 'egress' : 'none' }).start()
+    : new ProcessSandbox(dir).init());
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 5 * 1024 * 1024 });
   await app.register(cors, { origin: process.env.WEB_ORIGIN ?? false, credentials: true });
   await app.register(rateLimit, { max: opts.rateLimitMax ?? 300, timeWindow: '1 minute' });
@@ -186,9 +194,10 @@ export async function buildApp(opts: AppOptions) {
     send('run', { id: run.id });
 
     const dir = await mkdtemp(path.join(tmpdir(), 'bloom-run-'));
+    let sb: (SandboxDriver & { destroy?: () => Promise<void> }) | undefined;
     let status: 'COMPLETED' | 'FAILED' | 'ABORTED' | 'MAX_STEPS' = 'FAILED', steps = 0, error: string | undefined, inTok = 0, outTok = 0;
     try {
-      const sb = await new ProcessSandbox(dir).init();
+      sb = await sandboxFactory(dir);
       const before = await prisma.projectFile.findMany({ where: { projectId: p.id } });
       for (const f of before) await sb.writeFile(f.path, f.content);
       const r = await runAgent(b.prompt, { provider: providerFor(b.provider), model: b.model, callOpts: { apiKey, baseUrl: process.env[`${b.provider.toUpperCase()}_BASE_URL`] }, sandbox: sb, maxSteps: b.maxSteps, signal: ac.signal,
@@ -208,7 +217,7 @@ export async function buildApp(opts: AppOptions) {
       send('files_synced', { changed: changed.map(c => c[0]), deleted: deletes });
     } catch (e: any) { error = String(e.message).replaceAll(apiKey, '[REDACTED]'); send('error', { error }); }
     finally {
-      activeRuns.delete(run.id); await rm(dir, { recursive: true, force: true });
+      activeRuns.delete(run.id); await sb?.destroy?.().catch(() => {}); await rm(dir, { recursive: true, force: true });
       const cost = Math.max(1, Math.ceil((inTok + outTok) / 1000));
       await prisma.$transaction([
         prisma.agentRun.update({ where: { id: run.id }, data: { status, steps, error, finishedAt: new Date() } }),

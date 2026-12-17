@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PrismaClient } from '@bloom/db';
 import type { Provider } from '@bloom/ai';
 import { buildApp } from './app.js';
+import { DockerSandbox, dockerAvailable } from '@bloom/sandbox';
 
 const prisma = new PrismaClient();
 const MASTER = 'test-master-key-1234567890';
@@ -104,4 +105,29 @@ describe('provider keys + agent runs', () => {
     await prisma.workspace.update({ where: { id: a.workspaceId }, data: { credits: 0 } });
     expect((await j('POST', `/projects/${p.id}/runs`, a.token, { prompt: 'x', provider: 'openai', model: 'm' })).status).toBe(402);
   });
+});
+
+const dockerUp = await dockerAvailable().catch(() => false);
+(dockerUp ? describe : describe.skip)('agent runs in Docker sandbox', () => {
+  it('executes agent commands inside a container, isolated from the host', async () => {
+    let steps = 0;
+    const p: Provider = { id: 'openai', async chat() {
+      const s = steps++;
+      const tc = (name: string, args: any) => ({ text: '', stopReason: 'tool_use' as const, usage: { inputTokens: 10, outputTokens: 5 }, toolCalls: [{ id: `c${s}`, name, args }] });
+      if (s === 0) return tc('write_file', { path: 'main.js', content: 'console.log("in-container", require("os").hostname() !== "" )' });
+      if (s === 1) return tc('run_command', { command: 'node main.js && id -u && (ls /home/user || echo no-host-fs)' });
+      return { text: 'ok', toolCalls: [], stopReason: 'stop' as const, usage: { inputTokens: 1, outputTokens: 1 } };
+    } };
+    const dockerApp = await buildApp({ prisma, masterKey: MASTER, providerFor: () => p, sandboxFactory: dir => new DockerSandbox(dir).start() });
+    const a = (await dockerApp.inject({ method: 'POST', url: '/auth/register', payload: { email: `dk${sfx}@x.dev`, password: 'password123' } })).json();
+    const h = { authorization: `Bearer ${a.token}` };
+    const pr = (await dockerApp.inject({ method: 'POST', url: `/workspaces/${a.workspaceId}/projects`, headers: h, payload: { name: 'd' } })).json();
+    await dockerApp.inject({ method: 'PUT', url: `/workspaces/${a.workspaceId}/provider-keys/openai`, headers: h, payload: { apiKey: 'sk-dockerkey-123456' } });
+    const addr = await dockerApp.listen({ port: 0, host: '127.0.0.1' });
+    const res = await fetch(`${addr}/projects/${pr.id}/runs`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'go', provider: 'openai', model: 'm' }) });
+    const text = await res.text();
+    expect(text).toContain('in-container true'); expect(text).toContain('1000'); expect(text).toContain('no-host-fs'); expect(text).toContain('"status":"COMPLETED"');
+    expect((await prisma.projectFile.count({ where: { projectId: pr.id, path: 'main.js' } }))).toBe(1);
+    await dockerApp.close();
+  }, 60000);
 });
