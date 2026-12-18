@@ -1,0 +1,45 @@
+# Single-host production layout. Put a TLS-terminating proxy (Caddy/nginx/Cloudflare) in front of web:3000 and api:4000.
+# Secrets come from the environment / an .env file that is NOT committed. Generate MASTER_KEY with: openssl rand -hex 32
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment: { POSTGRES_USER: bloom, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}", POSTGRES_DB: bloom }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U bloom"], interval: 10s, retries: 5 }
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+  api:
+    build: { context: ., dockerfile: Dockerfile.api }
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_started } }
+    environment:
+      DATABASE_URL: postgresql://bloom:${POSTGRES_PASSWORD}@postgres:5432/bloom
+      REDIS_URL: redis://redis:6379
+      MASTER_KEY: "${MASTER_KEY:?set MASTER_KEY}"
+      METRICS_TOKEN: "${METRICS_TOKEN:-}"
+      SANDBOX_DRIVER: docker
+      SANDBOX_NETWORK: internal
+      WORKSPACES_DIR: /var/lib/bloom/workspaces
+      GIT_ROOT: /var/lib/bloom/git
+      WEB_ORIGIN: "${WEB_ORIGIN:?set WEB_ORIGIN}"
+      API_ORIGIN: "${API_ORIGIN:?set API_ORIGIN}"
+      PREVIEW_DOMAIN: "${PREVIEW_DOMAIN:?set PREVIEW_DOMAIN}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      SMTP_URL: "${SMTP_URL:-}"
+    # The sandbox bind-mounts WORKSPACES_DIR into containers via the HOST docker daemon, so the path must be IDENTICAL on the host and in this
+    # container (a named volume would resolve to a different, empty host path). Prepare it once: sudo install -d -o 10001 -g 10001 /var/lib/bloom
+    volumes: ["/var/lib/bloom:/var/lib/bloom", "/var/run/docker.sock:/var/run/docker.sock"]
+    group_add: ["${DOCKER_GID:?set DOCKER_GID (getent group docker | cut -d: -f3)}"]
+    ports: ["127.0.0.1:4000:4000"]
+  web:
+    build: { context: ., dockerfile: Dockerfile.web }
+    restart: unless-stopped
+    environment: { API_URL: "http://api:4000" }
+    depends_on: [api]
+    ports: ["127.0.0.1:3000:3000"]
+volumes: { pgdata: {}, redisdata: {} }

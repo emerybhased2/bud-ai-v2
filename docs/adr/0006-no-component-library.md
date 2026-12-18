@@ -1,0 +1,2 @@
+# ADR 0006: No shadcn/ui; Tailwind primitives instead
+**Status:** accepted. The brief suggested shadcn/ui. shadcn is a code generator plus Radix dependencies; our UI needs ~4 primitives (button, ghost button, input, panel) and heavy custom surfaces (Monaco, xterm, panels). Adding it would add dependencies and a generator step without removing work, and the project builds offline. We keep Tailwind tokens (see docs/06) and may adopt Radix primitives for menus/dialogs if those grow. Marked as an intentional deviation in MASTER_TODO.

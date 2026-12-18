@@ -1,0 +1,2 @@
+{ "id": "telegram-bot", "name": "Telegram bot (long polling)", "category": "specialized", "addon": false, "description": "Zero-dependency Telegram bot using the Bot API over fetch: long polling, command router, injectable fetch for tests. Needs TELEGRAM_BOT_TOKEN.",
+  "packageJson": { "name": "telegram-bot", "version": "0.1.0", "type": "module", "private": true, "scripts": { "start": "node src/index.js", "test": "node --test" }, "engines": { "node": ">=20" } } }

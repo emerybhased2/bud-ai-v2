@@ -1,0 +1,9 @@
+@import "tailwindcss";
+:root { --bg:#0e0f13; --panel:#15171d; --line:#262a33; --fg:#e7e9ee; --muted:#8b91a0; --accent:#7c5cff; }
+body { background:var(--bg); color:var(--fg); font-family: ui-sans-serif, system-ui, sans-serif; }
+.btn { background:var(--accent); color:#fff; border-radius:8px; padding:.45rem .9rem; font-size:.875rem; font-weight:500; }
+.btn:disabled { opacity:.5; }
+.btn-ghost { border:1px solid var(--line); border-radius:8px; padding:.35rem .7rem; font-size:.8rem; color:var(--fg); }
+.input { background:#0b0c10; border:1px solid var(--line); border-radius:8px; padding:.5rem .7rem; width:100%; font-size:.875rem; outline:none; }
+.input:focus { border-color:var(--accent); }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; }

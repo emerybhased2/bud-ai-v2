@@ -1,0 +1,20 @@
+# Render Blueprint for Bloom: the WEB app only.
+#
+# Why not the API? The API starts per-project sandbox containers by bind-mounting its own workspace folder into them through a Docker
+# daemon on the SAME machine. Render gives containers no Docker socket, and a remote Docker host cannot see the API's files, so the API
+# must run on a VPS with Docker (see docs/VPS-DEPLOY.md and docker-compose.prod.yml). Render then hosts the Next.js front end,
+# which proxies /api/* to that VPS.
+#
+# Never work around this with SANDBOX_DRIVER=process + ALLOW_INSECURE_SANDBOX=1: that runs AI-written code on the API host.
+# The web image was built and smoke-tested locally; this blueprint itself has never been deployed on Render.
+services:
+  - type: web
+    name: bloom-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile.web
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /login
+    envVars:
+      - { key: API_URL, sync: false }              # BAKED IN AT BUILD TIME. Public HTTPS URL of the API on your VPS, e.g. https://api.example.com. Changing it needs a rebuild.
+      - { key: NEXT_PUBLIC_API_WS, sync: false }   # BAKED IN AT BUILD TIME. Browser WebSocket base, e.g. wss://api.example.com

@@ -1,0 +1,2 @@
+{ "id": "addon-auth", "name": "Auth module (passwords + signed sessions)", "category": "auth", "addon": true, "description": "Drop-in src/auth.js: scrypt password hashing, constant-time verify, HMAC-signed expiring tokens, bearer middleware helper, user store interface. Zero dependencies. Add routes yourself (see README-AUTH.md).",
+  "packageJson": { "scripts": { "test": "node --test" } } }

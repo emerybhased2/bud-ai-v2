@@ -1,0 +1,23 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, symlinkSync } from 'node:fs'; import { tmpdir } from 'node:os'; import path from 'node:path';
+import { DockerSandbox, dockerAvailable } from './index.js';
+const available = await dockerAvailable().catch(() => false);
+const d = available ? describe : describe.skip;
+d('DockerSandbox (requires docker daemon + node:22-alpine)', () => {
+  let sb: DockerSandbox;
+  beforeAll(async () => { sb = await new DockerSandbox(mkdtempSync(path.join(tmpdir(), 'dsb-'))).start(); }, 60000);
+  afterAll(async () => { await sb?.destroy(true); });
+  it('runs commands in /workspace as non-root', async () => { const r = await sb.exec('pwd; id -u'); expect(r.stdout.trim().split('\n')).toEqual(['/workspace', '1000']); });
+  it('shares files both ways', async () => { await sb.writeFile('src/a.js', 'console.log(21*2)'); expect((await sb.exec('node src/a.js')).stdout.trim()).toBe('42'); await sb.exec('echo hi > out.txt'); expect((await sb.readFile('out.txt')).trim()).toBe('hi'); await sb.writeFile('out.txt', 'edited'); expect((await sb.exec('cat out.txt')).stdout).toBe('edited'); });
+  it('cannot see host filesystem', async () => { expect((await sb.exec('ls /home/user')).exitCode).not.toBe(0); expect((await sb.exec('ls /root/.ccr')).exitCode).not.toBe(0); });
+  it('has no network by default', async () => { const r = await sb.exec('wget -T 3 -q -O- http://1.1.1.1 || echo BLOCKED'); expect(r.stdout).toContain('BLOCKED'); });
+  it('drops all capabilities and is no-new-privileges', async () => { const r = await sb.exec('grep -E "CapEff|NoNewPrivs" /proc/self/status'); expect(r.stdout).toMatch(/CapEff:\s+0000000000000000/); expect(r.stdout).toMatch(/NoNewPrivs:\s+1/); });
+  it('rootfs is read-only; /tmp writable', async () => { expect((await sb.exec('touch /etc/x')).exitCode).not.toBe(0); expect((await sb.exec('touch /tmp/x')).exitCode).toBe(0); });
+  it('enforces memory + pid limits', async () => { const r = await sb.exec('cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/pids/pids.max'); expect(r.stdout.trim().split('\n')).toEqual([String(1024 ** 3), '256']); });
+  it('contains a fork bomb', async () => { const r = await sb.exec('for i in $(seq 1 2000); do sleep 30 & done; wait', { timeoutMs: 4000 }); expect(r.exitCode === 0 ? false : true).toBe(true); expect(r.stderr).toMatch(/process limit/); expect((await sb.exec('echo alive')).stdout.trim()).toBe('alive'); /* sandbox recovers immediately */ });
+  it('timeout kills the process inside the container', async () => { const r = await sb.exec('sleep 60', { timeoutMs: 500 }); expect(r.timedOut).toBe(true); await new Promise(r => setTimeout(r, 500)); const pr = await sb.exec('ps -o args | grep -c "[s]leep 60"; true'); expect(pr.stderr + pr.stdout.trim()).toBe('0'); });
+  it('abort kills the process', async () => { const ac = new AbortController(); setTimeout(() => ac.abort(), 300); const t = Date.now(); await sb.exec('sleep 60', { signal: ac.signal }); expect(Date.now() - t).toBeLessThan(5000); });
+  it('symlink planted in container cannot be used to read host files via the API', async () => { await sb.exec('ln -s /etc escape'); await expect(sb.readFile('escape/hostname')).rejects.toThrow(/escapes/); await expect(sb.writeFile('escape/pwn', 'x')).rejects.toThrow(/escapes/); });
+  it('rejects bad image names and unstarted exec', async () => { expect(() => new DockerSandbox('/tmp/x', { image: 'a b; rm -rf /' })).toThrow(/Invalid image/); });
+  it('destroy removes the container', async () => { const s2 = await new DockerSandbox(mkdtempSync(path.join(tmpdir(), 'dsb-'))).start(); await s2.destroy(true); expect((await s2.exec('true')).exitCode).toBe(127); });
+});

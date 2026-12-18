@@ -1,0 +1,2 @@
+{ "id": "fullstack-node", "name": "Full-stack todo app (Node + vanilla JS)", "category": "fullstack", "addon": false, "description": "Static frontend served by a zero-dependency Node server with a JSON-file backed /api/todos REST API and tests.",
+  "packageJson": { "name": "fullstack-node", "version": "0.1.0", "type": "module", "private": true, "scripts": { "start": "node src/server.js", "test": "node --test" }, "engines": { "node": ">=20" } } }

@@ -1,0 +1,2 @@
+{ "id": "node-api", "name": "Node REST API", "category": "backend", "addon": false, "description": "Zero-dependency Node 20+ HTTP JSON API with validation, error handling, CRUD resource and node:test integration tests.",
+  "packageJson": { "name": "node-api", "version": "0.1.0", "type": "module", "private": true, "scripts": { "start": "node src/server.js", "test": "node --test" }, "engines": { "node": ">=20" } } }

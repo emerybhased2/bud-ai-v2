@@ -1,0 +1,9 @@
+node_modules
+dist
+.env
+.turbo
+.next
+workspaces/
+packages/*/src/**/*.js
+packages/*/src/**/*.d.ts
+dump.rdb

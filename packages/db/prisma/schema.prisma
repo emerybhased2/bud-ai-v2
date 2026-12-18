@@ -1,0 +1,304 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  MEMBER
+  VIEWER
+}
+enum RunStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+  ABORTED
+  MAX_STEPS
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String?
+  passwordHash String
+  emailVerifiedAt DateTime?
+  avatarUrl    String?
+  githubId     String?  @unique
+  googleId     String?  @unique
+  preferences  Json     @default("{}")
+  createdAt    DateTime @default(now())
+  memberships  Membership[]
+  emailTokens  EmailToken[]
+  sessions     Session[]
+}
+model EmailToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+}
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([userId, expiresAt])
+}
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  plan      String   @default("free")
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  credits   Int      @default(1000)
+  creditsResetAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  memberships Membership[]
+  projects    Project[]
+  providerKeys ProviderKey[]
+  auditLogs   AuditLog[]
+  usage       UsageRecord[]
+  integrations Integration[]
+  workerTasks  WorkerTask[]
+  skills       Skill[]
+  memories     Memory[]
+  machines     Machine[]
+  automations  Automation[]
+  channelLinks ChannelLink[]
+}
+model Membership {
+  userId      String
+  workspaceId String
+  role        Role @default(MEMBER)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@id([userId, workspaceId])
+}
+model Project {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  githubRepo  String?
+  githubBranch String?
+  deployConfig Json?
+  gitArchive  Bytes?
+  files       ProjectFile[]
+  deployments Deployment[]
+  conversations Conversation[]
+  runs        AgentRun[]
+  checkpoints Checkpoint[]
+  @@index([workspaceId])
+}
+model ProjectFile {
+  projectId String
+  path      String
+  content   String
+  updatedAt DateTime @updatedAt
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@id([projectId, path])
+}
+model Checkpoint {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  label     String
+  snapshot  Json
+  createdAt DateTime @default(now())
+  @@index([projectId])
+}
+model Conversation {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  messages  ChatMessage[]
+  @@index([projectId])
+}
+model ChatMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  data           Json
+  createdAt      DateTime @default(now())
+  @@index([conversationId, createdAt])
+}
+model ProviderKey {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider    String
+  encrypted   String
+  hint        String
+  baseUrl     String?
+  createdAt   DateTime @default(now())
+  @@unique([workspaceId, provider])
+}
+model AgentRun {
+  id          String   @id @default(cuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  prompt      String
+  model       String
+  conversationId String?
+  userId      String?
+  status      RunStatus @default(RUNNING)
+  steps       Int      @default(0)
+  error       String?
+  createdAt   DateTime @default(now())
+  finishedAt  DateTime?
+  @@index([projectId, createdAt])
+}
+model UsageRecord {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider    String
+  model       String
+  inputTokens Int
+  outputTokens Int
+  createdAt   DateTime @default(now())
+  @@index([workspaceId, createdAt])
+}
+model AuditLog {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String?
+  action      String
+  detail      Json?
+  createdAt   DateTime @default(now())
+  @@index([workspaceId, createdAt])
+}
+
+model Integration {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  kind        String
+  encrypted   String
+  hint        String
+  meta        Json?
+  createdAt   DateTime @default(now())
+  @@unique([workspaceId, kind])
+}
+enum DeployStatus {
+  QUEUED
+  BUILDING
+  UPLOADING
+  READY
+  FAILED
+}
+model Deployment {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  target    String
+  status    DeployStatus @default(QUEUED)
+  url       String?
+  logs      String   @default("")
+  createdBy String?
+  createdAt DateTime @default(now())
+  finishedAt DateTime?
+  @@index([projectId, createdAt])
+}
+
+// ---- Phase 7: AI Worker ----
+model WorkerTask {
+  id          String     @id @default(cuid())
+  workspaceId String
+  userId      String?
+  title       String
+  prompt      String
+  provider    String
+  model       String
+  autonomy    String     @default("ask")
+  source      String     @default("ui")
+  status      RunStatus  @default(RUNNING)
+  result      String?
+  error       String?
+  steps       Int        @default(0)
+  machineId   String?
+  automationId String?
+  createdAt   DateTime   @default(now())
+  finishedAt  DateTime?
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, createdAt])
+}
+model Skill {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  name         String
+  description  String
+  instructions String
+  triggers     String[]
+  enabled      Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@unique([workspaceId, name])
+}
+model Memory {
+  id          String   @id @default(cuid())
+  workspaceId String
+  content     String
+  tags        String[]
+  source      String   @default("user")
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId])
+}
+model Machine {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  platform    String    @default("")
+  rootDir     String    @default("")
+  tokenHash   String    @unique
+  lastSeenAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId])
+}
+model Automation {
+  id          String    @id @default(cuid())
+  workspaceId String
+  userId      String?
+  name        String
+  prompt      String
+  provider    String
+  model       String
+  autonomy    String    @default("ask")
+  cron        String?
+  hookHash    String?   @unique
+  enabled     Boolean   @default(true)
+  lastRunAt   DateTime?
+  lastStatus  String?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId])
+}
+model ChannelLink {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  kind        String
+  externalId  String
+  createdAt   DateTime @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@unique([kind, externalId])
+}

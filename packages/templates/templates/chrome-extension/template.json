@@ -1,0 +1,1 @@
+{ "id": "chrome-extension", "name": "Chrome extension (Manifest V3)", "category": "specialized", "addon": false, "description": "MV3 extension with popup, service worker and content script, minimal permissions. Load unpacked via chrome://extensions." }
