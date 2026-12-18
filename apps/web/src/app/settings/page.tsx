@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { api, getToken } from '@/lib/api';
 
-const TABS = ['Profile', 'Workspace', 'Providers', 'Billing', 'Audit log'] as const;
+const TABS = ['Profile', 'Workspace', 'Providers', 'Integrations', 'Billing', 'Audit log'] as const;
 export default function Settings() {
   const r = useRouter(); const [tab, setTab] = useState<(typeof TABS)[number]>('Profile'); const [me, setMe] = useState<any>(null); const [wid, setWid] = useState(''); const [msg, setMsg] = useState('');
   const reload = useCallback(async () => { const m = await api('GET', '/me'); setMe(m); setWid(w => w || localStorage.getItem('bloom_ws') || m.workspaces[0].id); }, []);
@@ -22,6 +22,7 @@ export default function Settings() {
       {tab === 'Profile' && <ProfileTab me={me} reload={reload} note={note} guard={guard} />}
       {tab === 'Workspace' && <WorkspaceTab ws={ws} me={me} reload={reload} note={note} guard={guard} />}
       {tab === 'Providers' && <ProvidersTab ws={ws} note={note} guard={guard} />}
+      {tab === 'Integrations' && <IntegrationsTab ws={ws} note={note} guard={guard} />}
       {tab === 'Billing' && <BillingTab ws={ws} note={note} guard={guard} />}
       {tab === 'Audit log' && <AuditTab ws={ws} />}
     </div>
@@ -77,4 +78,25 @@ function AuditTab({ ws }: { ws: any }) {
   const [rows, setRows] = useState<any[] | null>(null); useEffect(() => { api('GET', `/workspaces/${ws.id}/audit`).then(setRows).catch(() => setRows([])); }, [ws.id]);
   return <section className="panel p-4"><h2 className="mb-2 font-medium">Audit log</h2>{!['OWNER', 'ADMIN'].includes(ws.role) ? <p className="text-sm text-[var(--muted)]">Admins only.</p> : rows == null ? <p>Loading…</p> :
     <ul className="space-y-1 text-xs">{rows.map(r => <li key={r.id}><span className="text-[var(--muted)]">{new Date(r.createdAt).toLocaleString()}</span> <b>{r.action}</b> {r.detail ? JSON.stringify(r.detail) : ''}</li>)}</ul>}</section>;
+}
+
+const INTEGRATIONS: { kind: string; label: string; help: string; fields: { key: string; label: string; secret?: boolean; area?: boolean }[] }[] = [
+  { kind: 'github', label: 'GitHub', help: 'Personal access token with "repo" scope. Used for push/pull, creating repos, PRs and imports.', fields: [{ key: 'token', label: 'Personal access token', secret: true }] },
+  { kind: 'vercel', label: 'Vercel', help: 'Token from vercel.com/account/tokens.', fields: [{ key: 'token', label: 'API token', secret: true }, { key: 'teamId', label: 'Team ID (optional)' }] },
+  { kind: 'netlify', label: 'Netlify', help: 'Personal access token from Netlify user settings.', fields: [{ key: 'token', label: 'Access token', secret: true }] },
+  { kind: 'aws', label: 'AWS S3', help: 'IAM key with s3:PutObject/ListBucket (+ cloudfront:CreateInvalidation if used).', fields: [{ key: 'accessKeyId', label: 'Access key ID' }, { key: 'secretAccessKey', label: 'Secret access key', secret: true }, { key: 'region', label: 'Region (e.g. us-east-1)' }] },
+  { kind: 'gcp', label: 'Google Cloud Storage', help: 'Service-account JSON key with Storage Object Admin on the bucket.', fields: [{ key: 'serviceAccountJson', label: 'Service account JSON', secret: true, area: true }] },
+];
+function IntegrationsTab({ ws, note, guard }: TabProps & { ws: any }) {
+  const [rows, setRows] = useState<any[]>([]); const [form, setForm] = useState<Record<string, Record<string, string>>>({});
+  const load = useCallback(() => api('GET', `/workspaces/${ws.id}/integrations`).then(setRows).catch(() => {}), [ws.id]); useEffect(() => { load(); }, [load]);
+  const canEdit = ['OWNER', 'ADMIN'].includes(ws.role);
+  return <section className="panel space-y-4 p-4"><h2 className="font-medium">Integrations</h2><p className="text-xs text-[var(--muted)]">Credentials are verified when possible, encrypted at rest, and never shown again.</p>
+    {INTEGRATIONS.map(i => { const row = rows.find(r => r.kind === i.kind); const f = form[i.kind] ?? {}; const ready = i.fields.filter(x => !/optional/.test(x.label)).every(x => (f[x.key] ?? '').length > 0);
+      return <div key={i.kind} className="space-y-2 border-t border-[var(--line)] pt-3" data-testid={`integration-${i.kind}`}><div className="flex items-center gap-2"><b className="w-44">{i.label}</b><span className="text-sm text-[var(--muted)]">{row ? `connected (${row.hint})` : 'not connected'}</span>
+        {row && canEdit && <button className="btn-ghost ml-auto" onClick={guard(async () => { await api('DELETE', `/workspaces/${ws.id}/integrations/${i.kind}`); await load(); note(`${i.label} disconnected`); })}>Disconnect</button>}</div>
+        <p className="text-xs text-[var(--muted)]">{i.help}</p>
+        {canEdit && <div className="flex flex-wrap gap-2">{i.fields.map(x => { const props = { 'aria-label': `${i.label} ${x.label}`, className: 'input', placeholder: x.label, value: f[x.key] ?? '', onChange: (e: any) => setForm({ ...form, [i.kind]: { ...f, [x.key]: e.target.value } }) };
+          return x.area ? <textarea key={x.key} {...props} className="input min-h-20 w-full" /> : <input key={x.key} {...props} type={x.secret ? 'password' : 'text'} />; })}
+          <button className="btn" disabled={!ready} onClick={guard(async () => { const body = Object.fromEntries(Object.entries(f).filter(([, v]) => v)); await api('PUT', `/workspaces/${ws.id}/integrations/${i.kind}`, body); setForm({ ...form, [i.kind]: {} }); await load(); note(`${i.label} connected`); })}>{row ? 'Replace' : 'Connect'}</button></div>}</div>; })}</section>;
 }

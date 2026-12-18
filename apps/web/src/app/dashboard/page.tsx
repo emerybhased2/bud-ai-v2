@@ -28,6 +28,8 @@ export default function Dashboard() {
     } catch (x: any) { setErr(x.message); }
   }
   async function saveKey() { try { await api('PUT', `/workspaces/${wid}/provider-keys/${prov}`, { apiKey: newKey }); setNewKey(''); await load(wid); } catch (x: any) { setErr(x.message); } }
+  const [impRepo, setImpRepo] = useState(''); const [impBranch, setImpBranch] = useState('main'); const [importing, setImporting] = useState(false);
+  async function importGh(e: React.FormEvent) { e.preventDefault(); setErr(''); setImporting(true); try { const p = await api('POST', `/workspaces/${wid}/projects/import-github`, { repo: impRepo.trim(), branch: impBranch.trim() || 'main' }); r.push(`/projects/${p.id}`); } catch (x: any) { setErr(x.message); } finally { setImporting(false); } }
   const hasKey = keys.some(k => k.provider === prov);
 
   return (
@@ -56,6 +58,7 @@ export default function Dashboard() {
       </form>
       <section>
         <h2 className="mb-3 font-medium">Projects</h2>
+        <form onSubmit={importGh} className="panel mb-4 flex flex-wrap items-center gap-2 p-3 text-sm"><b>Import from GitHub</b><input className="input !w-56" aria-label="GitHub repository" placeholder="owner/name" value={impRepo} onChange={e => setImpRepo(e.target.value)} /><input className="input !w-32" aria-label="GitHub branch" placeholder="main" value={impBranch} onChange={e => setImpBranch(e.target.value)} /><button className="btn" disabled={!/^[\w.-]+\/[\w.-]+$/.test(impRepo.trim()) || importing}>{importing ? 'Importing…' : 'Import'}</button><span className="text-xs text-[var(--muted)]">Requires the GitHub integration in Settings.</span></form>
         {projects.length === 0 ? <p className="text-sm text-[var(--muted)]">No projects yet.</p> :
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{projects.map(p => (
             <Link key={p.id} href={`/projects/${p.id}`} className="panel block p-4 hover:border-[var(--accent)]">

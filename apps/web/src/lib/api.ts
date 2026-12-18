@@ -31,3 +31,10 @@ export const MODELS: Record<string, string[]> = {
   openai: ['gpt-4.1', 'gpt-4.1-mini', 'o4-mini'],
   gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
 };
+/** Authenticated file download (the API needs a bearer header, so a plain <a href> won't do). */
+export async function download(path: string, fallbackName: string) {
+  const res = await fetch(`/api${path}`, { headers: { authorization: `Bearer ${getToken()}` } });
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new ApiError(res.status, d.error ?? res.statusText); }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob()); Object.assign(document.createElement('a'), { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

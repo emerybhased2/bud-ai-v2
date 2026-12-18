@@ -1,9 +1,12 @@
 // End-to-end: real Postgres + Redis + API + worker + Next server + Docker sandbox + real Chromium.
 // Only the LLM is a local OpenAI-compatible mock. Requires: postgres, redis, docker daemon with node:22-alpine, API built, web built.
-import { spawn } from 'node:child_process'; import http from 'node:http'; import { createRequire } from 'node:module'; import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import path from 'node:path';
+import { spawn, execSync } from 'node:child_process'; import http from 'node:http'; import { createRequire } from 'node:module'; import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import path from 'node:path';
 const require = createRequire(import.meta.url); const { chromium } = require('playwright');
 const env = { ...process.env, DATABASE_URL: process.env.DATABASE_URL ?? 'postgresql://bloom:bloom@localhost:5432/bloom', MASTER_KEY: 'e2e-master-key-123456', PORT: '4000', OPENAI_BASE_URL: 'http://127.0.0.1:4199',
   SANDBOX_DRIVER: 'docker', WORKSPACES_DIR: mkdtempSync(path.join(tmpdir(), 'e2e-ws-')), WEB_ORIGIN: 'http://127.0.0.1:3100', API_ORIGIN: 'http://127.0.0.1:4000', NEXT_PUBLIC_API_WS: 'ws://127.0.0.1:4000' };
+const GH = mkdtempSync(path.join(tmpdir(), 'e2e-gh-')); env.GITHUB_GIT_BASE = `file://${GH}`; env.GITHUB_API_BASE = 'http://127.0.0.1:4198';
+const ghApi = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => { res.setHeader('content-type', 'application/json');
+  if (req.url === '/user') return res.end(JSON.stringify({ login: 'e2e' })); if (req.url === '/user/repos') { const n = JSON.parse(b).name; execSync(`git init --bare -b main ${GH}/e2e/${n}.git`, { stdio: 'ignore' }); return res.end(JSON.stringify({ full_name: `e2e/${n}` })); } res.statusCode = 404; res.end('{}'); }); }).listen(4198);
 const procs = []; let apiOut = '';
 const sh = (cmd, args, cwd, onOut) => { const p = spawn(cmd, args, { cwd, env, stdio: 'pipe' }); p.stdout.on('data', d => onOut?.(String(d))); p.stderr.on('data', d => process.env.E2E_DEBUG && process.stderr.write(d)); procs.push(p); return p; };
 const mock = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => {
@@ -67,9 +70,21 @@ try {
   await page.getByText('Built your page.').first().waitFor({ timeout: 15000 }); ok(true, 'conversation restored after reload');
   await page.getByRole('button', { name: '＋ Checkpoint' }).click(); await page.waitForTimeout(500);
   ok((await page.getByLabel('Restore checkpoint').locator('option').count()) === 2, 'checkpoint created');
+  // Phase 6: integrations, git, GitHub push, deploy panel, bundle
+  await page.getByRole('button', { name: 'Git', exact: true }).click(); await page.getByTestId('git-panel').waitFor(); await page.getByText('index.html', { exact: true }).first().waitFor();
+  await page.getByLabel('Commit message').fill('first commit'); await page.getByRole('button', { name: 'Commit all' }).click(); await page.getByText('Committed').waitFor(); await page.getByText('first commit').first().waitFor(); ok(true, 'git panel: dirty files listed, commit made, history shows it');
+  await page.getByLabel('New branch name').fill('feature-x'); await page.getByRole('button', { name: /Create & switch/ }).click(); await page.getByText('branch: feature-x').waitFor(); ok(true, 'git panel: branch created and checked out');
+  await page.getByRole('button', { name: 'checkout' }).click(); await page.getByText('branch: main').waitFor(); ok(true, 'git panel: checkout back to main');
+  await page.getByLabel('New repo name').fill('app'); await page.getByRole('button', { name: 'Create repo' }).click(); await page.getByText(/connect GitHub in Settings/).first().waitFor(); ok(true, 'github create without integration is refused with guidance');
+  const projUrl = page.url(); await page.goto(`${WEB}/settings`); await page.getByRole('button', { name: 'Integrations' }).click(); await page.getByLabel('GitHub Personal access token').fill('ghp_e2etoken1234567890'); await page.getByTestId('integration-github').getByRole('button', { name: 'Connect' }).click(); await page.getByText('connected (e2e …7890)').waitFor(); ok(true, 'settings: GitHub integration verified + stored (hint only)');
+  await page.goto(projUrl); await page.getByRole('button', { name: 'Git', exact: true }).click(); await page.getByLabel('New repo name').fill('app'); await page.getByRole('button', { name: 'Create repo' }).click(); await page.getByText('Linked to').waitFor(); await page.getByRole('button', { name: 'Push', exact: true }).click(); await page.getByText('Pushed').waitFor();
+  ok(execSync(`git --git-dir=${GH}/e2e/app.git log main --format=%s`).toString().includes('first commit'), 'GitHub: repo created + commit pushed to the remote');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download ZIP' }).click()]); ok(/\.zip$/.test(dl.suggestedFilename()), 'ZIP export downloads');
+  await page.getByRole('button', { name: 'Deploy', exact: true }).click(); await page.getByTestId('deploy-panel').waitFor(); await page.getByRole('button', { name: 'Deploy', exact: true }).nth(1).click(); await page.getByText(/not connected/).waitFor(); ok(true, 'deploy without credentials is refused with guidance');
+  const [bd] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Self-host bundle/ }).click()]); ok(/bundle\.zip$/.test(bd.suggestedFilename()), 'self-host bundle downloads');
   // password reset
   const before = apiOut.length; await page.evaluate(() => localStorage.clear()); await page.goto(`${WEB}/forgot`); await page.getByPlaceholder('Email').fill(email); await page.getByRole('button', { name: 'Send reset link' }).click();
   const rlink = await mailLink(/http:\/\/127\.0\.0\.1:3100\/reset\?token=[\w-]+/, before); await page.goto(rlink); await page.getByPlaceholder(/New password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Update password' }).click(); await page.waitForURL('**/login');
   await page.getByPlaceholder('Email').fill(email); await page.getByPlaceholder(/Password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Sign in' }).click(); await page.waitForURL('**/dashboard'); ok(true, 'password reset → login with new password');
   await browser.close();
-} catch (e) { console.error(e); code = 1; } finally { procs.forEach(p => p.kill()); mock.close(); try { (await import('node:child_process')).execSync("docker ps -aq --filter label=bloom=1 | xargs -r docker rm -f", { stdio: 'ignore' }); } catch {} process.exit(code); }
+} catch (e) { console.error(e); code = 1; } finally { procs.forEach(p => p.kill()); mock.close(); ghApi.close(); try { (await import('node:child_process')).execSync("docker ps -aq --filter label=bloom=1 | xargs -r docker rm -f", { stdio: 'ignore' }); } catch {} process.exit(code); }

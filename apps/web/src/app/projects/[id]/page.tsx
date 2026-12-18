@@ -4,6 +4,8 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { api, getToken, streamEvents, MODELS } from '@/lib/api';
+import { GitPanel } from '@/components/GitPanel';
+import { DeployPanel } from '@/components/DeployPanel';
 const Terminal = dynamic(() => import('@/components/Terminal'), { ssr: false });
 const Monaco = dynamic(() => import('@monaco-editor/react'), { ssr: false, loading: () => <div className="p-4 text-sm text-[var(--muted)]">Loading editor…</div> });
 
@@ -28,7 +30,7 @@ export default function Workbench() {
   const [items, setItems] = useState<Item[]>([]); const [prompt, setPrompt] = useState('');
   const [prov, setProv] = useState('anthropic'); const [model, setModel] = useState(MODELS.anthropic[0]);
   const [running, setRunning] = useState(false); const runId = useRef<string | null>(null); const ac = useRef<AbortController | null>(null);
-  const [view, setView] = useState<'code' | 'preview'>('code'); const [vp, setVp] = useState<keyof typeof VIEWPORTS>('desktop');
+  const [view, setView] = useState<'code' | 'preview' | 'git' | 'deploy'>('code'); const [vp, setVp] = useState<keyof typeof VIEWPORTS>('desktop');
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [showTerm, setShowTerm] = useState(false); const [live, setLive] = useState<string | null>(null); const [port, setPort] = useState(3000); const [liveErr, setLiveErr] = useState('');
   const [mode, setMode] = useState<'files' | 'content'>('files'); const [hits, setHits] = useState<{ path: string; line: number; text: string }[]>([]);
@@ -135,7 +137,7 @@ export default function Workbench() {
     <div className="flex h-screen flex-col">
       <header className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-2 text-sm">
         <Link href="/dashboard" className="font-semibold">🌸 Bloom</Link>
-        <div className="ml-4 flex gap-1">{(['code', 'preview'] as const).map(v => <button key={v} className={`btn-ghost ${view === v ? '!border-[var(--accent)]' : ''}`} onClick={() => setView(v)}>{v === 'code' ? 'Code' : 'Preview'}</button>)}</div>
+        <div className="ml-4 flex gap-1">{(['code', 'preview', 'git', 'deploy'] as const).map(v => <button key={v} className={`btn-ghost ${view === v ? '!border-[var(--accent)]' : ''}`} onClick={() => setView(v)}>{{ code: 'Code', preview: 'Preview', git: 'Git', deploy: 'Deploy' }[v]}</button>)}</div>
         <div className="ml-auto flex items-center gap-2">
           <button className={`btn-ghost ${showTerm ? '!border-[var(--accent)]' : ''}`} onClick={() => setShowTerm(t => !t)}>Terminal</button>
           <button className="btn-ghost" onClick={makeCheckpoint}>＋ Checkpoint</button>
@@ -154,7 +156,7 @@ export default function Workbench() {
               <button aria-label={`Rename ${f}`} className="hidden px-1 text-[var(--muted)] group-hover:block" onClick={() => renameFile(f)}>✎</button><button aria-label={`Delete ${f}`} className="hidden px-1 text-[var(--muted)] group-hover:block" onClick={() => deleteFile(f)}>🗑</button></div>)}</>}
         </aside>
         <main className="flex min-w-0 flex-col">
-          {view === 'code' ? (<>
+          {view === 'git' ? <GitPanel projectId={id} onFilesChanged={() => { setBuffers({}); setSaved({}); setOpen([]); setActive(null); loadFiles(); }} /> : view === 'deploy' ? <DeployPanel projectId={id} /> : view === 'code' ? (<>
             <div className="flex overflow-x-auto border-b border-[var(--line)] text-sm">{open.map(p => (
               <div key={p} className={`flex items-center gap-2 border-r border-[var(--line)] px-3 py-1.5 ${p === active ? 'bg-white/10' : ''}`}>
                 <button onClick={() => setActive(p)}>{p.split('/').pop()}{dirty(p) ? ' ●' : ''}</button><button aria-label={`Close ${p}`} className="text-[var(--muted)]" onClick={() => closeTab(p)}>×</button></div>))}

@@ -32,6 +32,7 @@ export async function registerGitRoutes(app: FastifyInstance, c: Ctx) {
   const author = async (uid: string) => { const u = await prisma.user.findUniqueOrThrow({ where: { id: uid } }); return { name: u.name ?? u.email.split('@')[0], email: u.email }; };
   const P = (req: FastifyRequest) => (req.params as any).id as string;
 
+  app.get('/projects/:id', { preHandler: c.auth }, async (req) => { const p = await c.projectFor(req, P(req), 'VIEWER'); return { id: p.id, name: p.name, githubRepo: p.githubRepo, githubBranch: p.githubBranch }; });
   app.get('/projects/:id/git/status', { preHandler: c.auth }, async (req) => { const p = await c.projectFor(req, P(req), 'VIEWER'); return withGit(p.id, false, g => g.status()); });
   app.get('/projects/:id/git/log', { preHandler: c.auth }, async (req) => { const p = await c.projectFor(req, P(req), 'VIEWER'); return withGit(p.id, false, g => g.log(50)); });
   app.get('/projects/:id/git/diff', { preHandler: c.auth }, async (req) => {
