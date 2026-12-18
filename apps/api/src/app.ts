@@ -1,4 +1,5 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import { registerOps } from './ops.js';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
@@ -49,7 +50,7 @@ declare module 'fastify' { interface FastifyRequest { userId?: string } }
 export async function buildApp(opts: AppOptions) {
   const prisma = opts.prisma ?? new PrismaClient();
   const providerFor = opts.providerFor ?? getProvider;
-  let redisRef: ReturnType<typeof newRedis> | undefined; const redisClient = () => redisRef!;
+  let queueRef: unknown; let redisRef: ReturnType<typeof newRedis> | undefined; const redisClient = () => redisRef!;
   const driver = process.env.SANDBOX_DRIVER ?? 'process';
   if (!opts.sandboxFactory && driver !== 'docker' && process.env.NODE_ENV === 'production' && process.env.ALLOW_INSECURE_SANDBOX !== '1')
     throw new Error('Refusing to run untrusted code without isolation: set SANDBOX_DRIVER=docker (or ALLOW_INSECURE_SANDBOX=1 to override)');
@@ -58,12 +59,13 @@ export async function buildApp(opts: AppOptions) {
     : new ProcessSandbox(dir).init());
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 5 * 1024 * 1024 });
   await app.register(cors, { origin: process.env.WEB_ORIGIN ?? false, credentials: true });
+  registerOps(app, { prisma, redis: () => redisClient(), queues: () => [{ name: 'agent-runs', count: () => (queueRef as any).getJobCounts('waiting', 'active', 'failed', 'delayed') }] });
   await app.register(rateLimit, { max: opts.rateLimitMax ?? 300, timeWindow: '1 minute' });
   app.addHook('onClose', async () => { if (!opts.prisma) await prisma.$disconnect(); });
 
   app.setErrorHandler((err: any, _req, reply) => {
     if (err instanceof z.ZodError) return reply.code(400).send({ error: 'validation', issues: err.issues });
-    if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: err.message });
+    if (err.statusCode && (err.statusCode < 500 || err.statusCode === 501)) return reply.code(err.statusCode).send({ error: err.message });
     app.log.error(err); return reply.code(500).send({ error: 'internal' });
   });
   const fail = (code: number, msg: string): never => { throw Object.assign(new Error(msg), { statusCode: code }); };
@@ -249,7 +251,7 @@ export async function buildApp(opts: AppOptions) {
 
   // ---- agent runs: queued (BullMQ), events replayable from a Redis stream
   const redisUrl = opts.redisUrl ?? process.env.REDIS_URL ?? 'redis://localhost:6379';
-  redisRef = newRedis(redisUrl); const redis = redisRef; const queue = createRunQueue(redis, opts.queueName);
+  redisRef = newRedis(redisUrl); const redis = redisRef; const queue = createRunQueue(redis, opts.queueName); queueRef = queue;
   const inline = opts.inlineWorker !== false ? startWorker({ queueName: opts.queueName, prisma, redisUrl, masterKey: opts.masterKey, providerFor, sandboxFactory }) : undefined;
   app.addHook('onClose', async () => { await inline?.close(); await queue.close(); redis.disconnect(); });
 

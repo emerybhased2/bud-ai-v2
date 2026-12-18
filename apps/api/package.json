@@ -13,7 +13,7 @@
   "dependencies": {
     "@aws-sdk/client-cloudfront": "^3.1193.0",
     "@aws-sdk/client-s3": "^3.1193.0",
-    "@bloom/agent": "workspace:*",
+    "@bloom/agent": "workspace:*", "@bloom/daemon": "workspace:*",
     "@bloom/ai": "workspace:*",
     "@bloom/db": "workspace:*",
     "@bloom/sandbox": "workspace:*",

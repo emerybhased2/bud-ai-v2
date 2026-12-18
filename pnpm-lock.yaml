@@ -38,6 +38,9 @@ importers:
       '@bloom/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@bloom/daemon':
+        specifier: workspace:*
+        version: link:../../packages/daemon
       '@bloom/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -148,6 +151,19 @@ importers:
 
   packages/ai: {}
 
+  packages/daemon:
+    dependencies:
+      '@bloom/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
+      ws:
+        specifier: ^8.23.3
+        version: 8.23.3
+    devDependencies:
+      '@types/ws':
+        specifier: ^8.5.12
+        version: 8.18.2
+
   packages/db:
     dependencies:
       '@prisma/client':
@@ -157,6 +173,18 @@ importers:
       prisma:
         specifier: 6.19.3
         version: 6.19.3(typescript@5.9.3)
+
+  packages/evals:
+    dependencies:
+      '@bloom/agent':
+        specifier: workspace:*
+        version: link:../agent
+      '@bloom/ai':
+        specifier: workspace:*
+        version: link:../ai
+      '@bloom/sandbox':
+        specifier: workspace:*
+        version: link:../sandbox
 
   packages/sandbox: {}
 
