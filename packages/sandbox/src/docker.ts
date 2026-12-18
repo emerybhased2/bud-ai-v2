@@ -69,6 +69,7 @@ export class DockerSandbox extends ProcessSandbox {
   override exec(cmd: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ExecResult> {
     if (!this.started) return Promise.resolve({ exitCode: 127, stdout: '', stderr: 'sandbox not started', timedOut: false, truncated: false });
     const timeoutMs = opts.timeoutMs ?? 60_000;
+    if (this.restarting) return this.restarting.catch(() => {}).then(() => this.exec(cmd, opts));
     return new Promise(resolve => {
       const child = spawn('docker', ['exec', '-u', `${UID}`, '-w', '/workspace', this.container, 'sh', '-c', cmd], { stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '', stderr = '', timedOut = false, truncated = false, killed = false;
@@ -91,7 +92,9 @@ export class DockerSandbox extends ProcessSandbox {
    * Kill every process in the container by restarting it (works even when the PID limit is exhausted and nothing can fork;
    * --init reaps zombies). /workspace persists. Side effect: background processes (e.g. a dev server) are stopped too.
    */
-  private async killAll() { await docker(['restart', '-t', '0', this.container], 30_000); }
+  private restarting?: Promise<unknown>;
+  /** Serialised: concurrent kills share one restart, and exec() waits for it (otherwise the next command races a restarting container). */
+  private killAll() { return this.restarting ??= docker(['restart', '-t', '0', this.container], 30_000).finally(() => { this.restarting = undefined; }); }
   /** IP of the container on its docker network (for the preview proxy). */
   async ip(): Promise<string | null> {
     const r = await docker(['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', this.container]); const v = r.stdout.trim(); return r.code === 0 && v ? v : null;

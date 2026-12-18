@@ -8,7 +8,22 @@ const GH = mkdtempSync(path.join(tmpdir(), 'e2e-gh-')); env.GITHUB_GIT_BASE = `f
 const ghApi = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => { res.setHeader('content-type', 'application/json');
   if (req.url === '/user') return res.end(JSON.stringify({ login: 'e2e' })); if (req.url === '/user/repos') { const n = JSON.parse(b).name; execSync(`git init --bare -b main ${GH}/e2e/${n}.git`, { stdio: 'ignore' }); return res.end(JSON.stringify({ full_name: `e2e/${n}` })); } res.statusCode = 404; res.end('{}'); }); }).listen(4198);
 const procs = []; let apiOut = '';
-const sh = (cmd, args, cwd, onOut) => { const p = spawn(cmd, args, { cwd, env, stdio: 'pipe' }); p.stdout.on('data', d => onOut?.(String(d))); p.stderr.on('data', d => process.env.E2E_DEBUG && process.stderr.write(d)); procs.push(p); return p; };
+const sh = (cmd, args, cwd, onOut) => { const p = spawn(cmd, args, { cwd, env, stdio: 'pipe', detached: true }); p.stdout.on('data', d => onOut?.(String(d))); p.stderr.on('data', d => process.env.E2E_DEBUG && process.stderr.write(d)); procs.push(p); return p; };
+
+// Task 63: structural accessibility audit (no axe offline): names for controls, alt text, one h1, landmarks, unique ids, lang.
+async function a11y(page, name) {
+  const bad = await page.evaluate(() => {
+    const out = []; const nameOf = el => (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby'))?.textContent || el.labels?.[0]?.textContent || el.textContent || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').trim();
+    for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),select,textarea')) if (!nameOf(el)) out.push(`unnamed field <${el.tagName.toLowerCase()} ${el.id || el.type}>`);
+    for (const el of document.querySelectorAll('button,a[href],[role=button],[role=tab]')) if (!nameOf(el) && !el.querySelector('img[alt]')) out.push(`unnamed ${el.tagName.toLowerCase()}`);
+    for (const el of document.querySelectorAll('img')) if (!el.hasAttribute('alt')) out.push('img without alt');
+    if (document.querySelectorAll('h1').length !== 1) out.push(`h1 count ${document.querySelectorAll('h1').length}`);
+    if (!document.documentElement.lang) out.push('no lang'); if (!document.querySelector('main,[role=main]')) out.push('no <main> landmark');
+    const ids = [...document.querySelectorAll('[id]')].map(e => e.id); for (const d of new Set(ids.filter((x, i) => ids.indexOf(x) !== i))) out.push(`duplicate id ${d}`);
+    return out;
+  });
+  ok(bad.length === 0, `a11y: ${name}${bad.length ? ' — ' + bad.join('; ') : ''}`);
+}
 const mock = http.createServer((req, res) => { let b = ''; req.on('data', d => b += d); req.on('end', () => {
   const body = JSON.parse(b); const msgs = body.messages; const lastUser = [...msgs].reverse().find(m => m.role === 'user')?.content ?? '';
   const after = msgs.slice(msgs.lastIndexOf([...msgs].reverse().find(m => m.role === 'user')) ); const toolsDone = msgs.filter(m => m.role === 'tool').length; const lastUserIdx = msgs.map(m => m.role).lastIndexOf('user'); const doneSince = msgs.slice(lastUserIdx).filter(m => m.role === 'tool').length;
@@ -27,7 +42,7 @@ let code = 0;
 try {
   sh('node', ['../api/dist/server.js'], '.', d => apiOut += d); sh('pnpm', ['exec', 'next', 'start', '-p', '3100'], '.');
   await waitFor('http://127.0.0.1:4000/health'); await waitFor('http://127.0.0.1:3100/login');
-  const browser = await chromium.launch(); const page = await browser.newPage(); page.on('dialog', d => d.accept(d.defaultValue() || 'notes/todo.md'));
+  const browser = await chromium.launch(); const page = await browser.newPage(); let dlgText = null; page.on('dialog', d => d.accept(dlgText ?? (d.defaultValue() || 'notes/todo.md')));
   const email = `e2e${Date.now()}@x.dev`; const WEB = 'http://127.0.0.1:3100';
   await page.goto(`${WEB}/`); await page.waitForURL('**/login');
   await page.getByText('Need an account? Register').click();
@@ -40,7 +55,7 @@ try {
   await page.getByRole('link', { name: 'Settings' }).click(); await page.waitForURL('**/settings');
   await page.getByRole('button', { name: 'Workspace' }).click(); await page.getByLabel('Workspace name').fill('E2E Space'); await page.getByRole('button', { name: 'Rename' }).click(); await page.waitForTimeout(400);
   await page.getByRole('button', { name: 'Providers' }).click(); await page.getByPlaceholder('API key').nth(0).fill('sk-e2e-key-1234567890'); await page.getByRole('button', { name: 'Save' }).nth(0).click();
-  await page.getByText('configured (…7890)').waitFor(); ok(true, 'settings: workspace rename + provider key saved (hint only)');
+  await page.getByText('configured (…7890)').waitFor(); ok(true, 'settings: workspace rename + provider key saved (hint only)'); await a11y(page, 'settings');
   await page.getByRole('button', { name: 'Billing' }).click(); await page.getByText('Plan: Free').waitFor(); ok(true, 'billing tab shows plan/usage');
   await page.goto(`${WEB}/dashboard`);
   await page.getByPlaceholder('A todo app').fill('Make a hello page'); await page.getByRole('combobox').nth(1).selectOption('openai');
@@ -93,9 +108,13 @@ try {
   await page.getByRole('button', { name: 'Code' }).click(); await page.getByRole('button', { name: 'src/app.js', exact: true }).click(); await page.waitForTimeout(1500);
   await page.evaluate(() => (window).monaco?.editor.getModels()[0].setValue('export const x = ;')); await page.waitForTimeout(300); await page.keyboard.press('Control+s'); await page.waitForTimeout(800);
   await page.getByRole('button', { name: 'Validate' }).click(); await page.getByTestId('validation').getByText(/FAILED/).waitFor({ timeout: 90000 }); ok(true, 'validate: a syntax error is reported as FAILED');
+  // dashboard: rename + delete a project
+  await page.goto(`${WEB}/dashboard`); await page.getByTestId('project-card').first().waitFor(); const n0 = await page.getByTestId('project-card').count();
+  dlgText = 'Renamed By E2E'; await page.getByTestId('project-card').first().getByRole('button', { name: /^Rename/ }).click(); await page.getByText('Renamed By E2E').waitFor(); ok(true, 'dashboard: project renamed'); dlgText = null;
+  await page.getByRole('button', { name: 'Delete Renamed By E2E' }).click(); await page.waitForFunction(n => document.querySelectorAll('[data-testid=project-card]').length === n - 1, n0); ok(true, 'dashboard: project deleted');
   // Phase 7: AI Worker UI
-  await page.goto(`${WEB}/dashboard`); await page.getByRole('link', { name: 'AI Worker' }).click(); await page.waitForURL('**/worker');
-  await page.getByTestId('wtab-skills').click(); await page.getByLabel('Skill name').fill('house-style'); await page.getByLabel('Skill description').fill('How we write'); await page.getByLabel('Skill instructions').fill('Be brief.'); await page.getByRole('button', { name: 'Add skill' }).click(); await page.getByTestId('skill-list').getByText('house-style').waitFor(); ok(true, 'worker: skill created');
+  await page.goto(`${WEB}/dashboard`); await page.waitForTimeout(800); await a11y(page, 'dashboard'); await page.getByRole('link', { name: 'AI Worker', exact: true }).click(); await page.waitForURL('**/worker');
+  await page.waitForTimeout(500); await a11y(page, 'worker (tasks)'); await page.getByTestId('wtab-skills').click(); await a11y(page, 'worker (skills)'); await page.getByLabel('Skill name').fill('house-style'); await page.getByLabel('Skill description').fill('How we write'); await page.getByLabel('Skill instructions').fill('Be brief.'); await page.getByRole('button', { name: 'Add skill' }).click(); await page.getByTestId('skill-list').getByText('house-style').waitFor(); ok(true, 'worker: skill created');
   await page.getByTestId('wtab-memory').click(); await page.getByLabel('Memory text').fill('Prefers EUR'); await page.getByRole('button', { name: 'Remember' }).click(); await page.getByTestId('memory-list').getByText('Prefers EUR').waitFor(); ok(true, 'worker: memory saved');
   await page.getByTestId('wtab-automations').click(); await page.getByLabel('Automation name').fill('nightly'); await page.getByLabel('Automation prompt').fill('WORKER-E2E nightly'); await page.getByLabel('Cron').fill('0 3 * * *'); await page.getByRole('button', { name: 'Create automation' }).click(); await page.getByTestId('automation-list').getByText('nightly').waitFor(); ok(true, 'worker: cron automation created');
   await page.getByTestId('wtab-machines').click(); await page.getByRole('button', { name: 'Generate pairing code' }).click(); ok(/^[A-Z0-9-]{6,}$/i.test((await page.getByTestId('pair-code').innerText()).trim()), 'worker: machine pairing code shown');
@@ -107,4 +126,4 @@ try {
   const rlink = await mailLink(/http:\/\/127\.0\.0\.1:3100\/reset\?token=[\w-]+/, before); await page.goto(rlink); await page.getByPlaceholder(/New password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Update password' }).click(); await page.waitForURL('**/login');
   await page.getByPlaceholder('Email').fill(email); await page.getByPlaceholder(/Password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Sign in' }).click(); await page.waitForURL('**/dashboard'); ok(true, 'password reset → login with new password');
   await browser.close();
-} catch (e) { console.error(e); code = 1; } finally { procs.forEach(p => p.kill()); mock.close(); ghApi.close(); try { (await import('node:child_process')).execSync("docker ps -aq --filter label=bloom=1 | xargs -r docker rm -f", { stdio: 'ignore' }); } catch {} process.exit(code); }
+} catch (e) { console.error(e); code = 1; } finally { procs.forEach(p => { try { process.kill(-p.pid, 'SIGTERM'); } catch { p.kill(); } }); mock.close(); ghApi.close(); try { (await import('node:child_process')).execSync("docker ps -aq --filter label=bloom=1 | xargs -r docker rm -f", { stdio: 'ignore' }); } catch {} process.exit(code); }

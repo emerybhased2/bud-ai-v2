@@ -7,7 +7,7 @@ const WS_BASE = process.env.NEXT_PUBLIC_API_WS ?? 'ws://localhost:4000';
 
 /** Interactive shell in the project's sandbox container (xterm.js <-> WebSocket <-> PTY <-> docker exec). */
 export default function Terminal({ projectId, onFilesChanged }: { projectId: string; onFilesChanged?: () => void }) {
-  const host = useRef<HTMLDivElement>(null); const [status, setStatus] = useState<'connecting' | 'open' | 'closed'>('connecting'); const [nonce, setNonce] = useState(0);
+  const host = useRef<HTMLDivElement>(null); const [status, setStatus] = useState<'connecting' | 'open' | 'closed'>('connecting'); const [nonce, setNonce] = useState(0); const retries = useRef(0);
   useEffect(() => {
     let disposed = false; let ws: WebSocket | undefined; let cleanup = () => {};
     (async () => {
@@ -18,9 +18,10 @@ export default function Terminal({ projectId, onFilesChanged }: { projectId: str
       try {
         const { ticket } = await api('POST', `/projects/${projectId}/terminal-ticket`);
         ws = new WebSocket(`${WS_BASE}/terminal?ticket=${ticket}`);
-        ws.onopen = () => { setStatus('open'); ws!.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows })); term.focus(); };
+        ws.onopen = () => { setStatus('open'); retries.current = 0; ws!.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows })); term.focus(); };
         ws.onmessage = e => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
-        ws.onclose = () => { setStatus('closed'); term.write('\r\n\x1b[90m[disconnected]\x1b[0m\r\n'); onFilesChanged?.(); };
+        ws.onclose = ev => { setStatus('closed'); onFilesChanged?.(); // the server keeps the shell alive for 2 minutes: reconnect automatically and the scrollback is replayed
+          if (!disposed && ev.code !== 4000 && ev.code !== 4401 && retries.current < 5) { retries.current++; term.write('\r\n\x1b[90m[connection lost, reattaching…]\x1b[0m\r\n'); setTimeout(() => !disposed && setNonce(n => n + 1), 1500 * retries.current); } else term.write('\r\n\x1b[90m[disconnected]\x1b[0m\r\n'); };
         term.onData(d => ws?.readyState === 1 && ws.send(JSON.stringify({ t: 'i', d })));
         const ro = new ResizeObserver(() => { try { fit.fit(); if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'r', c: term.cols, r: term.rows })); } catch { /* hidden */ } });
         ro.observe(host.current);

@@ -12,13 +12,15 @@ const fakeFetch = (async (url: any, init: any) => {
   if (u.includes('github.com/login/oauth/access_token')) return Response.json({ access_token: 'gho_x' });
   if (u === 'https://api.github.com/user') return Response.json({ id: 4242 + sfx % 1000, login: `octo${sfx}`, name: 'Octo Cat', avatar_url: 'https://a/x.png' });
   if (u.endsWith('/user/emails')) return Response.json([{ email: `octo${sfx}@gh.dev`, primary: true, verified: true }]);
+  if (u === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'ya29.x' });
+  if (u.includes('openidconnect.googleapis.com')) return Response.json({ sub: `g${sfx}`, email: process.env.G_EMAIL ?? `goog${sfx}@g.dev`, email_verified: process.env.G_UNVERIFIED ? false : true, name: 'Goo Gle' });
   if (u.includes('api.stripe.com/v1/checkout/sessions')) return Response.json({ url: 'https://checkout.stripe.test/s/1' });
   return new Response('{}', { status: 404 });
 }) as typeof fetch;
 let app: Awaited<ReturnType<typeof buildApp>>;
 const env0 = { ...process.env };
 beforeAll(async () => {
-  Object.assign(process.env, { GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'csec', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_test', STRIPE_PRICE_PRO: 'price_pro', STRIPE_PRICE_TEAM: 'price_team' });
+  Object.assign(process.env, { GOOGLE_CLIENT_ID: 'gcid', GOOGLE_CLIENT_SECRET: 'gsec', GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'csec', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_test', STRIPE_PRICE_PRO: 'price_pro', STRIPE_PRICE_TEAM: 'price_team' });
   app = await buildApp({ prisma, masterKey: 'test-master-key-1234567890', mailer, fetchImpl: fakeFetch, queueName: `q-${Math.random()}`, inlineWorker: false, webOrigin: 'http://web.test', apiOrigin: 'http://api.test', rateLimitMax: 1000 });
 });
 afterAll(async () => { process.env = env0; await prisma.user.deleteMany({ where: { OR: [{ email: { endsWith: `${sfx}@a.dev` } }, { email: { endsWith: `${sfx}@gh.dev` } }] } }); await prisma.workspace.deleteMany({ where: { name: { contains: String(sfx) } } }); await app.close(); await prisma.$disconnect(); });
@@ -61,6 +63,18 @@ describe('GitHub OAuth', () => {
     const again = await call('GET', `/auth/github/callback?code=abc&state=${s2}`); expect(again.statusCode).toBe(302);
     expect(await prisma.user.count({ where: { email: `octo${sfx}@gh.dev` } })).toBe(1); // same account, not duplicated
     expect(fetchLog.some(f => f.url.includes('access_token'))).toBe(true);
+  });
+});
+
+describe('Google OAuth', () => {
+  it('signs up, rejects bad state / unverified email, and links to an existing password account by email', async () => {
+    const r = await call('GET', '/auth/google'); expect(r.statusCode).toBe(302); const loc = new URL(r.headers.location as string); expect(loc.host).toBe('accounts.google.com'); expect(loc.searchParams.get('client_id')).toBe('gcid');
+    expect((await call('GET', '/auth/google/callback?code=x&state=bogus')).statusCode).toBe(400);
+    const cb = await call('GET', `/auth/google/callback?code=x&state=${loc.searchParams.get('state')}`); expect(cb.statusCode).toBe(302); const token = (cb.headers.location as string).split('token=')[1];
+    expect((await call('GET', '/me', token)).json()).toMatchObject({ email: `goog${sfx}@g.dev`, emailVerified: true });
+    process.env.G_UNVERIFIED = '1'; const s2 = new URL((await call('GET', '/auth/google')).headers.location as string).searchParams.get('state'); expect((await call('GET', `/auth/google/callback?code=x&state=${s2}`)).statusCode).toBe(400); delete process.env.G_UNVERIFIED;
+    await reg('glink'); process.env.G_EMAIL = `glink${sfx}@a.dev`; const s3 = new URL((await call('GET', '/auth/google')).headers.location as string).searchParams.get('state'); expect((await call('GET', `/auth/google/callback?code=x&state=${s3}`)).statusCode).toBe(302); delete process.env.G_EMAIL;
+    expect(await prisma.user.count({ where: { email: `glink${sfx}@a.dev` } })).toBe(1);
   });
 });
 
@@ -121,5 +135,15 @@ describe('Stripe billing', () => {
     expect((await prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } })).credits).toBe(1000 + 20000);
     await hook({ id: `evt_${sfx}_4`, type: 'customer.subscription.deleted', data: { object: { id: 'sub_1' } } });
     expect((await prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } })).plan).toBe('free');
+  });
+});
+
+describe('free plan monthly credit reset', () => {
+  it('tops up an exhausted free workspace after 30 days, once, and never for paid plans', async () => {
+    const { refreshFreeCredits } = await import('./plans.js'); const u = await reg('cr'); const old = new Date(Date.now() - 31 * 86_400_000);
+    await prisma.workspace.update({ where: { id: u.workspaceId }, data: { credits: 0, creditsResetAt: old } });
+    let ws = await prisma.workspace.findUniqueOrThrow({ where: { id: u.workspaceId } }); expect(await refreshFreeCredits(prisma as any, ws)).toBe(1000);
+    ws = await prisma.workspace.findUniqueOrThrow({ where: { id: u.workspaceId } }); expect(ws.credits).toBe(1000); expect(await refreshFreeCredits(prisma as any, { ...ws, credits: 5 })).toBe(5); // not again within 30 days
+    await prisma.workspace.update({ where: { id: u.workspaceId }, data: { plan: 'pro', credits: 0, creditsResetAt: old } }); ws = await prisma.workspace.findUniqueOrThrow({ where: { id: u.workspaceId } }); expect(await refreshFreeCredits(prisma as any, ws)).toBe(0);
   });
 });

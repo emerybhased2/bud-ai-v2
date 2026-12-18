@@ -14,7 +14,7 @@ export default function Settings() {
   const note = (m: string) => { setMsg(m); setTimeout(() => setMsg(''), 3000); };
   const guard = (fn: () => Promise<any>) => async () => { try { await fn(); } catch (e: any) { note(e.message); } };
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-6">
+    <div role="main" className="mx-auto max-w-4xl space-y-4 p-6">
       <header className="flex items-center gap-3"><Link href="/dashboard" className="btn-ghost">← Back</Link><h1 className="text-lg font-semibold">Settings</h1>
         <select aria-label="Workspace" className="input ml-auto !w-auto" value={ws.id} onChange={e => { setWid(e.target.value); localStorage.setItem('bloom_ws', e.target.value); }}>{me.workspaces.map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></header>
       <nav className="flex gap-1">{TABS.map(t => <button key={t} className={`btn-ghost ${tab === t ? '!border-[var(--accent)]' : ''}`} onClick={() => setTab(t)}>{t}</button>)}</nav>

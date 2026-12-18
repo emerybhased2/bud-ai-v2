@@ -23,6 +23,7 @@ export default function Login() {
         {err && <p role="alert" className="text-sm text-red-400">{err}</p>}
         <button className="btn w-full" disabled={busy}>{busy ? '…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
         <a href="/api/auth/github" className="btn-ghost block w-full text-center">Continue with GitHub</a>
+        <a href="/api/auth/google" className="btn-ghost block w-full text-center">Continue with Google</a>
         {mode === 'login' && <Link href="/forgot" className="block text-center text-sm text-[var(--muted)]">Forgot password?</Link>}
         <button type="button" className="w-full text-sm text-[var(--muted)]" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
           {mode === 'login' ? 'Need an account? Register' : 'Have an account? Sign in'}</button>

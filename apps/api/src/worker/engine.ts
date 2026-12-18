@@ -1,3 +1,4 @@
+import { refreshFreeCredits } from '../plans.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { PrismaClient } from '@bloom/db';
@@ -40,7 +41,7 @@ export function createWorkerQueue(redis: Redis, name: string) { return new Queue
 
 export async function createTask(d: WorkerDeps, queue: Queue, input: TaskInput) {
   const ws = await d.prisma.workspace.findUniqueOrThrow({ where: { id: input.workspaceId } });
-  if (ws.credits <= 0) throw Object.assign(new Error('out of credits'), { statusCode: 402 });
+  if ((await refreshFreeCredits(d.prisma, ws)) <= 0) throw Object.assign(new Error('out of credits'), { statusCode: 402 });
   const key = await d.prisma.providerKey.findUnique({ where: { workspaceId_provider: { workspaceId: input.workspaceId, provider: input.provider } } });
   if (!key) throw Object.assign(new Error(`no ${input.provider} API key configured (Settings → Providers)`), { statusCode: 400 });
   const task = await d.prisma.workerTask.create({ data: { workspaceId: input.workspaceId, userId: input.userId, title: input.prompt.replace(/\s+/g, ' ').slice(0, 80), prompt: input.prompt, provider: input.provider, model: input.model, autonomy: input.autonomy ?? 'ask', source: input.source ?? 'ui', machineId: input.machineId ?? null, automationId: input.automationId ?? null } });

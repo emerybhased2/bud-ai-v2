@@ -8,7 +8,7 @@ const prisma = new PrismaClient(); const sfx = Date.now(); let app: Awaited<Retu
 const call = (method: string, url: string, token?: string, payload?: any) => app.inject({ method: method as any, url, headers: token ? { authorization: `Bearer ${token}` } : {}, payload });
 const reg = async (n: string) => (await call('POST', '/auth/register', undefined, { email: `${n}${sfx}@t.dev`, password: 'password123', name: String(sfx) })).json();
 const ROUTES: [string, string, any?][] = [
-  ['GET', '/projects/:p'], ['DELETE', '/projects/:p'], ['GET', '/projects/:p/files'], ['GET', '/projects/:p/file?path=index.html'], ['PUT', '/projects/:p/file', { path: 'a.txt', content: 'x' }], ['DELETE', '/projects/:p/file?path=index.html'],
+  ['GET', '/projects/:p'], ['PATCH', '/projects/:p', { name: 'renamed' }], ['DELETE', '/projects/:p'], ['GET', '/projects/:p/files'], ['GET', '/projects/:p/file?path=index.html'], ['PUT', '/projects/:p/file', { path: 'a.txt', content: 'x' }], ['DELETE', '/projects/:p/file?path=index.html'],
   ['GET', '/projects/:p/checkpoints'], ['POST', '/projects/:p/checkpoints', { label: 'x' }], ['GET', '/projects/:p/conversation'], ['GET', '/projects/:p/export.zip'], ['GET', '/projects/:p/search?q=a'],
   ['GET', '/projects/:p/git/status'], ['GET', '/projects/:p/git/log'], ['POST', '/projects/:p/git/commit', { message: 'x' }], ['POST', '/projects/:p/git/branches', { name: 'b' }], ['POST', '/projects/:p/git/push', {}],
   ['GET', '/projects/:p/deploy-config'], ['PUT', '/projects/:p/deploy-config', { target: 'self-host' }], ['GET', '/projects/:p/deployments'], ['GET', '/projects/:p/deploy/bundle'],

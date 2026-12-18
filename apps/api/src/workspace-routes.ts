@@ -10,9 +10,11 @@ import { inspectPage, renderReport } from './inspect.js';
 import { openWorkspace, syncOut, usedKey, workspacesDir, IDLE_SECONDS, type WorkspaceFactory } from './workspace.js';
 
 interface Ctx {
-  prisma: PrismaClient; redis: Redis; factory: WorkspaceFactory; previewDomain: string;
+  prisma: PrismaClient; redis: Redis; factory: WorkspaceFactory; previewDomain: string; previewResolve?: (projectId: string) => Promise<string | null>; spawnTerm?: (projectId: string) => TermSession['term']; reattachMs?: number;
   auth: (req: FastifyRequest) => Promise<void>; projectFor: (req: FastifyRequest, id: string, min: any) => Promise<{ id: string; workspaceId: string }>; fail: (code: number, msg: string) => never;
 }
+interface TermSession { term: { onData(cb: (d: string) => void): unknown; onExit(cb: () => void): unknown; write(d: string): void; resize(c: number, r: number): void; kill(): void }; scroll: string[]; size: number; socket?: { send(d: string): void; close(c?: number, r?: string): void; readyState: number }; killTimer?: NodeJS.Timeout; tick?: NodeJS.Timeout }
+const REATTACH_MS = 120_000; const termSessions = new Map<string, TermSession>();
 const tok = () => randomBytes(15).toString('hex'); // 30 hex chars: capability in URL / host label
 
 export async function registerWorkspaceRoutes(app: FastifyInstance, c: Ctx) {
@@ -29,19 +31,26 @@ export async function registerWorkspaceRoutes(app: FastifyInstance, c: Ctx) {
     const ticket = String((req.query as any).ticket ?? '');
     const v = ticket ? await redis.getdel(`tt:${ticket}`) : null;
     if (!v) { socket.close(4401, 'bad ticket'); return; }
-    const [projectId, userId] = v.split(':');
-    let sb: DockerSandbox;
-    try { sb = await dockerOnly(projectId) as DockerSandbox; } catch (e: any) { socket.send(`\r\n[bloom] ${e.message}\r\n`); socket.close(); return; }
-    const term = pty.spawn('docker', sb.shellArgs(), { name: 'xterm-256color', cols: 100, rows: 28, env: { PATH: process.env.PATH ?? '', DOCKER_HOST: process.env.DOCKER_HOST ?? '' } as any });
-    const ws = await prisma.project.findUnique({ where: { id: projectId } });
-    if (ws) await prisma.auditLog.create({ data: { workspaceId: ws.workspaceId, userId, action: 'terminal.open', detail: { projectId } } }).catch(() => {});
-    term.onData(d => socket.readyState === 1 && socket.send(d));
-    term.onExit(() => socket.close());
-    const tick = setInterval(async () => { await redis.set(usedKey(projectId), '1', 'EX', IDLE_SECONDS); await syncOut(prisma, projectId, sb).catch(() => {}); }, 3000);
+    const [projectId, userId] = v.split(':'); const skey = `${projectId}:${userId}`;
+    // Reattach: a shell survives a dropped connection for REATTACH_MS (one session per user+project); the new socket gets the scrollback.
+    let sess = termSessions.get(skey); let sb: DockerSandbox | undefined;
+    if (sess) { clearTimeout(sess.killTimer); sess.socket?.close(4000, 'replaced by a newer connection'); sess.socket = socket as any; socket.send(sess.scroll.join('')); }
+    else {
+      try { if (!c.spawnTerm) sb = await dockerOnly(projectId) as DockerSandbox; } catch (e: any) { socket.send(`\r\n[bloom] ${e.message}\r\n`); socket.close(); return; }
+      const term = c.spawnTerm ? c.spawnTerm(projectId) : pty.spawn('docker', sb!.shellArgs(), { name: 'xterm-256color', cols: 100, rows: 28, env: { PATH: process.env.PATH ?? '', DOCKER_HOST: process.env.DOCKER_HOST ?? '' } as any });
+      const ws = await prisma.project.findUnique({ where: { id: projectId } });
+      if (ws) await prisma.auditLog.create({ data: { workspaceId: ws.workspaceId, userId, action: 'terminal.open', detail: { projectId } } }).catch(() => {});
+      const me: TermSession = { term, scroll: [], size: 0, socket: socket as any, killTimer: undefined, tick: undefined }; sess = me; termSessions.set(skey, me);
+      term.onData(d => { me.scroll.push(d); me.size += d.length; while (me.size > 64_000 && me.scroll.length > 1) me.size -= me.scroll.shift()!.length; if (me.socket?.readyState === 1) me.socket.send(d); });
+      const end = async () => { clearInterval(me.tick); clearTimeout(me.killTimer); termSessions.delete(skey); if (sb) await syncOut(prisma, projectId, sb).catch(() => {}); };
+      (me as any).end = end; term.onExit(() => { me.socket?.close(); void end(); });
+      me.tick = setInterval(async () => { await redis.set(usedKey(projectId), '1', 'EX', IDLE_SECONDS); if (sb) await syncOut(prisma, projectId, sb).catch(() => {}); }, 3000);
+    }
+    const me = sess; const mine = socket as any;
     socket.on('message', (raw: Buffer) => {
-      try { const m = JSON.parse(raw.toString()); if (m.t === 'i' && typeof m.d === 'string') term.write(m.d); else if (m.t === 'r') term.resize(Math.min(500, Math.max(10, m.c | 0)), Math.min(200, Math.max(3, m.r | 0))); } catch { /* ignore malformed */ }
+      try { const m = JSON.parse(raw.toString()); if (m.t === 'i' && typeof m.d === 'string') me.term.write(m.d); else if (m.t === 'r') me.term.resize(Math.min(500, Math.max(10, m.c | 0)), Math.min(200, Math.max(3, m.r | 0))); } catch { /* ignore malformed */ }
     });
-    socket.on('close', async () => { clearInterval(tick); term.kill(); await syncOut(prisma, projectId, sb).catch(() => {}); });
+    socket.on('close', () => { if (me.socket !== mine) return; me.socket = undefined; me.killTimer = setTimeout(() => { try { me.term.kill(); } catch { /* gone */ } void (me as any).end?.(); }, c.reattachMs ?? REATTACH_MS); });
   });
 
   // ---- explicit workspace sync (also useful after the agent/terminal changed files)
@@ -79,6 +88,25 @@ export async function registerWorkspaceRoutes(app: FastifyInstance, c: Ctx) {
 
   const hostRe = new RegExp(`^([a-f0-9]{30})\\.${c.previewDomain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
   const ipCache = new Map<string, { ip: string; at: number }>();
+  const resolveIp = (projectId: string): Promise<string | null> => c.previewResolve ? c.previewResolve(projectId) : (new DockerSandbox('/nonexistent', { name: `bloom-p-${projectId}`, network: 'internal' }).ip().catch(() => null) as Promise<string | null>);
+  // WebSocket upgrades on preview hosts (HMR/live-reload): tunnel the raw socket to the container. Same capability token, same cookie/authorization stripping.
+  app.addHook('onReady', async () => {
+    const server = app.server; const others = server.listeners('upgrade') as ((...a: any[]) => void)[]; server.removeAllListeners('upgrade');
+    server.on('upgrade', async (req: http.IncomingMessage, socket: import('node:net').Socket, head: Buffer) => {
+      const m = hostRe.exec(String(req.headers.host ?? '')); if (!m) { for (const l of others) l.call(server, req, socket, head); return; }
+      const deny = (code: number, msg: string) => { socket.end(`HTTP/1.1 ${code} ${msg}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`); };
+      try {
+        const spec = await redis.get(`pv:${m[1]}`); if (!spec) return deny(404, 'Not Found'); const { projectId, port } = JSON.parse(spec) as { projectId: string; port: number };
+        const ip = await resolveIp(projectId); if (!ip) return deny(502, 'Bad Gateway'); await redis.expire(usedKey(projectId), IDLE_SECONDS);
+        const up = (await import('node:net')).connect(port, ip); up.setTimeout(0);
+        up.on('connect', () => {
+          const h = { ...req.headers, host: `127.0.0.1:${port}` } as Record<string, any>; delete h.cookie; delete h.authorization;
+          up.write(`${req.method} ${req.url} HTTP/1.1\r\n${Object.entries(h).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join('\r\n')}\r\n\r\n`); if (head.length) up.write(head); socket.pipe(up); up.pipe(socket);
+        });
+        up.on('error', () => socket.destroy()); socket.on('error', () => up.destroy()); socket.on('close', () => up.destroy()); up.on('close', () => socket.destroy());
+      } catch { socket.destroy(); }
+    });
+  });
   app.addHook('onRequest', async (req, reply) => {
     const m = hostRe.exec(String(req.headers.host ?? '')); if (!m) return;
     reply.hijack();
@@ -87,7 +115,7 @@ export async function registerWorkspaceRoutes(app: FastifyInstance, c: Ctx) {
     const { projectId, port } = JSON.parse(spec) as { projectId: string; port: number };
     let hit = ipCache.get(projectId);
     if (!hit || Date.now() - hit.at > 10_000) {
-      const sb = await new DockerSandbox('/nonexistent', { name: `bloom-p-${projectId}`, network: 'internal' }).ip().catch(() => null) as string | null;
+      const sb = await resolveIp(projectId);
       if (!sb) return send(502, 'Workspace is not running. Start the dev server first.'); hit = { ip: sb, at: Date.now() }; ipCache.set(projectId, hit);
     }
     await redis.expire(usedKey(projectId), IDLE_SECONDS);

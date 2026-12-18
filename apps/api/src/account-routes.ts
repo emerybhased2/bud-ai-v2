@@ -81,6 +81,29 @@ export async function registerAccountRoutes(app: FastifyInstance, c: AccountCtx)
     return reply.redirect(`${c.webOrigin}/auth/callback#token=${await c.newSession(user.id)}`);
   });
 
+  // ---- Google OAuth (sign in / sign up). Requires a verified Google email; links to an existing account by email.
+  app.get('/auth/google', async (_req, reply) => {
+    if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) return fail(501, 'Google OAuth is not configured (set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)');
+    const state = newToken(); await redis.set(`oauth:g:${state}`, '1', 'EX', 600);
+    const q = new URLSearchParams({ client_id: process.env.GOOGLE_CLIENT_ID, redirect_uri: `${c.apiOrigin}/auth/google/callback`, response_type: 'code', scope: 'openid email profile', state, prompt: 'select_account' });
+    return reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${q}`);
+  });
+  app.get('/auth/google/callback', async (req, reply) => {
+    const { code, state } = z.object({ code: z.string(), state: z.string() }).parse(req.query);
+    if (!(await redis.getdel(`oauth:g:${state}`))) return fail(400, 'invalid oauth state');
+    const tr: any = await (await c.fetchImpl('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code, client_id: process.env.GOOGLE_CLIENT_ID!, client_secret: process.env.GOOGLE_CLIENT_SECRET!, redirect_uri: `${c.apiOrigin}/auth/google/callback`, grant_type: 'authorization_code' }) })).json();
+    if (!tr.access_token) return fail(400, 'Google token exchange failed');
+    const info: any = await (await c.fetchImpl('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${tr.access_token}` } })).json();
+    if (!info.sub || !info.email || info.email_verified !== true) return fail(400, 'Google account has no verified email');
+    const email = String(info.email).toLowerCase();
+    let user = await prisma.user.findUnique({ where: { googleId: String(info.sub) } }) ?? await prisma.user.findUnique({ where: { email } });
+    if (user) { if (!user.googleId) user = await prisma.user.update({ where: { id: user.id }, data: { googleId: String(info.sub), emailVerifiedAt: user.emailVerifiedAt ?? new Date() } }); }
+    else user = await prisma.user.create({ data: { email, name: info.name ?? email.split('@')[0], avatarUrl: info.picture, googleId: String(info.sub), emailVerifiedAt: new Date(), passwordHash: 'oauth-only$' + newToken(),
+      memberships: { create: { role: 'OWNER', workspace: { create: { name: `${info.name ?? email.split('@')[0]}'s workspace` } } } } } });
+    return reply.redirect(`${c.webOrigin}/auth/callback#token=${await c.newSession(user.id)}`);
+  });
+
   // ---- profile
   app.patch('/me', { preHandler: c.auth }, async (req) => {
     const b = z.object({ name: z.string().max(100).optional(), avatarUrl: z.string().url().max(500).nullable().optional(), preferences: z.record(z.unknown()).optional() }).parse(req.body);

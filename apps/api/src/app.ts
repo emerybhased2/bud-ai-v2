@@ -1,4 +1,5 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import { refreshFreeCredits } from './plans.js';
 import { registerOps } from './ops.js';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
@@ -29,7 +30,7 @@ import { hashPassword, verifyPassword, newToken, sha256, encryptSecret, decryptS
 export interface AppOptions { workerBrowser?: BrowserOptions; workerCheckIp?: (ip: string) => boolean; workerMaxSteps?: number; prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean;
   /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
   /** Creates/attaches the project's workspace sandbox. Default per SANDBOX_DRIVER ('docker' persistent per-project container | 'process' dev only). */
-  sandboxFactory?: WorkspaceFactory; previewDomain?: string; reapIntervalMs?: number;
+  sandboxFactory?: WorkspaceFactory; previewDomain?: string; previewResolve?: (projectId: string) => Promise<string | null>; spawnTerm?: (projectId: string) => any; reattachMs?: number; reapIntervalMs?: number;
   mailer?: Mailer; deployPollMs?: number; awsFactory?: any; fetchImpl?: typeof fetch; webOrigin?: string; apiOrigin?: string;
   redisUrl?: string; queueName?: string; /** run the queue worker inside this process (default true); set false when running `worker.ts` separately */ inlineWorker?: boolean }
 const RANK: Record<Role, number> = { VIEWER: 0, MEMBER: 1, ADMIN: 2, OWNER: 3 };
@@ -179,6 +180,10 @@ export async function buildApp(opts: AppOptions) {
     const { wid } = req.params as { wid: string }; await requireRole(req.userId!, wid, 'VIEWER');
     return prisma.project.findMany({ where: { workspaceId: wid }, orderBy: { updatedAt: 'desc' } });
   });
+  app.patch('/projects/:id', { preHandler: auth }, async (req) => {
+    const p = await projectFor(req, (req.params as any).id, 'MEMBER'); const b = z.object({ name: z.string().min(1).max(100) }).parse(req.body);
+    const u = await prisma.project.update({ where: { id: p.id }, data: { name: b.name.trim() } }); await audit(p.workspaceId, req.userId, 'project.rename', { id: p.id }); return u;
+  });
   app.delete('/projects/:id', { preHandler: auth }, async (req) => {
     const p = await projectFor(req, (req.params as any).id, 'ADMIN'); await prisma.project.delete({ where: { id: p.id } });
     await audit(p.workspaceId, req.userId, 'project.delete', { id: p.id }); return { ok: true };
@@ -272,7 +277,7 @@ export async function buildApp(opts: AppOptions) {
   await registerWorkerRoutes(app, { prisma, redis, deps: workerDeps, queue: wqueue, auth, requireRole, fail, audit });
   await registerChannelRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, apiOrigin: opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`, deps: () => workerDeps, queue: wqueue, auth, requireRole, fail, audit }, notifier);
   await registerDeployRoutes(app, { prisma, redisUrl, redis, masterKey: opts.masterKey, fetchImpl, factory: sandboxFactory, queueName: opts.queueName, inlineWorker: opts.inlineWorker !== false, pollMs: opts.deployPollMs, aws: opts.awsFactory, auth, projectFor: projectFor as any, fail, audit });
-  await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
+  await registerWorkspaceRoutes(app, { prisma, redis, spawnTerm: opts.spawnTerm, reattachMs: opts.reattachMs, previewResolve: opts.previewResolve, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
   const dk = (args: string[]) => new Promise<string>(res => execFile('docker', args, (_e, out) => res(String(out ?? ''))));
   const reapMs = opts.reapIntervalMs ?? (driver === 'docker' ? 60_000 : 0);
   const reaper = reapMs > 0 ? setInterval(() => void reapIdleWorkspaces(redis, dk).catch(() => {}), reapMs) : undefined;
@@ -286,7 +291,7 @@ export async function buildApp(opts: AppOptions) {
     const p = await projectFor(req, (req.params as any).id, 'MEMBER');
     const b = z.object({ prompt: z.string().min(1).max(20000), provider: z.enum(['openai', 'anthropic', 'gemini', 'opencode']), model: z.string().min(1).max(100), maxSteps: z.number().int().min(1).max(50).default(25), conversationId: z.string().optional() }).parse(req.body);
     const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: p.workspaceId } });
-    if (ws.credits <= 0) return fail(402, 'out of credits');
+    if ((await refreshFreeCredits(prisma, ws)) <= 0) return fail(402, 'out of credits');
     if (!(await prisma.providerKey.findUnique({ where: { workspaceId_provider: { workspaceId: p.workspaceId, provider: b.provider } } }))) return fail(400, `no ${b.provider} API key configured for this workspace`);
     let convo = b.conversationId ? await prisma.conversation.findFirst({ where: { id: b.conversationId, projectId: p.id } }) : await prisma.conversation.findFirst({ where: { projectId: p.id }, orderBy: { createdAt: 'desc' } });
     if (b.conversationId && !convo) return fail(404, 'conversation not found');
