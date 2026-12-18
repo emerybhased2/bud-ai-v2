@@ -1,4 +1,4 @@
-# Render Blueprint for Bloom. UNTESTED on Render: written from Render's blueprint spec, never deployed. Read docs/OPERATIONS.md ("Render") first.
+# Render Blueprint for Bloom. The two Docker images were built and smoke-tested locally (see docs/OPERATIONS.md); this blueprint itself was never deployed on Render, so expect to adjust it on first sync.
 #
 # IMPORTANT: Render does not give containers a Docker socket, so the API cannot start project sandboxes by itself.
 # You must run a separate Docker host (VPS/EC2 with TLS-protected or SSH access) and set DOCKER_HOST on the API service.
@@ -62,5 +62,5 @@ services:
     plan: starter
     healthCheckPath: /login
     envVars:
-      - { key: API_URL, sync: false }                      # public or private URL of bloom-api, e.g. https://api.example.com
+      - { key: API_URL, sync: false }                      # BAKED IN AT BUILD TIME (next.config rewrites). Public or private URL of bloom-api, e.g. https://api.example.com. Changing it requires a rebuild.
       - { key: NEXT_PUBLIC_API_WS, sync: false }           # browser-side WebSocket base, e.g. wss://api.example.com (baked in at BUILD time: set before first deploy)
