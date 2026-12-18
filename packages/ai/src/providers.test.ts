@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { openai, anthropic, gemini, ProviderError, type ChatRequest } from './index.js';
+import { openai, anthropic, gemini, getProvider, OPENCODE_BASE, ProviderError, type ChatRequest } from './index.js';
 const mockFetch = (resp: any, status = 200, spy?: (url: string, init: any) => void) => (async (url: any, init: any) => { spy?.(String(url), init); return new Response(JSON.stringify(resp), { status }); }) as typeof fetch;
 const req: ChatRequest = { model: 'm', system: 'sys', messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'f', args: { a: 1 } }] }, { role: 'tool', toolCallId: 'c1', name: 'f', content: 'ok' }], tools: [{ name: 'f', description: 'd', parameters: { type: 'object', properties: {} } }] };
 describe('providers', () => {
@@ -20,5 +20,10 @@ describe('providers', () => {
   });
   it('throws ProviderError on non-2xx without leaking key', async () => {
     await expect(openai.chat(req, { apiKey: 'SECRET', fetch: mockFetch({ error: 'bad' }, 401) })).rejects.toBeInstanceOf(ProviderError);
+  });
+  it('opencode is OpenAI-compatible against the Zen endpoint', async () => {
+    let url = ''; const p = getProvider('opencode'); expect(p.id).toBe('opencode');
+    const r = await p.chat(req, { apiKey: 'K', baseUrl: OPENCODE_BASE, fetch: mockFetch({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }, 200, u => { url = u; }) });
+    expect(url).toBe('https://opencode.ai/zen/v1/chat/completions'); expect(r.text).toBe('ok');
   });
 });

@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { api, getToken, setToken, MODELS } from '@/lib/api';
+import { api, getToken, setToken, MODELS, loadOpencodeModels } from '@/lib/api';
 
 export default function Dashboard() {
   const r = useRouter();
@@ -13,6 +13,7 @@ export default function Dashboard() {
   async function load(w: string) { setProjects(await api('GET', `/workspaces/${w}/projects`)); setKeys(await api('GET', `/workspaces/${w}/provider-keys`)); }
   useEffect(() => {
     if (!getToken()) { r.replace('/login'); return; }
+    loadOpencodeModels();
     api('GET', '/me').then(m => { setMe(m); const w = m.workspaces.find((x: any) => x.id === localStorage.getItem('bloom_ws'))?.id ?? m.workspaces[0].id; setWid(w); return load(w); }).catch(x => setErr(x.message));
   }, [r]);
   const ws = me?.workspaces.find((w: any) => w.id === wid);

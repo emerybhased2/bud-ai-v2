@@ -30,7 +30,11 @@ export const MODELS: Record<string, string[]> = {
   anthropic: ['claude-sonnet-4-5', 'claude-opus-4-5', 'claude-haiku-4-5'],
   openai: ['gpt-4.1', 'gpt-4.1-mini', 'o4-mini'],
   gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+  // Free OpenCode Zen models (fallback list; refreshed from the live catalogue by loadOpencodeModels)
+  opencode: ['big-pickle', 'deepseek-v4.1-flash-free', 'mimo-v2.6-flash-free', 'nemotron-3.5-super-vl-free', 'nemotron-3.5-lightning-free', 'hy4-flash-free', 'iceman-free', 'flint-v1.1-free'],
 };
+/** Replace the fallback with the currently-free OpenCode Zen models (no-op if the catalogue is unreachable). */
+export async function loadOpencodeModels() { try { const m: { id: string }[] = await api('GET', '/catalog/opencode-free'); if (m.length) MODELS.opencode = m.map(x => x.id); } catch { /* keep fallback */ } }
 /** Authenticated file download (the API needs a bearer header, so a plain <a href> won't do). */
 export async function download(path: string, fallbackName: string) {
   const res = await fetch(`/api${path}`, { headers: { authorization: `Bearer ${getToken()}` } });

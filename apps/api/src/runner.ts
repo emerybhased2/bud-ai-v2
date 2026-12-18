@@ -3,6 +3,7 @@ import { Queue, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
 import type { PrismaClient } from '@bloom/db';
 import type { Message, Provider } from '@bloom/ai';
+import { OPENCODE_BASE } from '@bloom/ai';
 import { runAgent, type AgentEvent } from '@bloom/agent';
 import type { SandboxDriver } from '@bloom/sandbox';
 import { decryptSecret } from './crypto.js';
@@ -50,7 +51,7 @@ async function processRun(job: Job<RunJob>, d: RunnerDeps, r: Redis) {
     const history = hist.map(h => h.data as unknown as Message);
 
     const res = await runAgent(j.prompt, {
-      provider: d.providerFor(j.provider), model: j.model, callOpts: { apiKey, baseUrl: keyRow.baseUrl ?? process.env[`${j.provider.toUpperCase()}_BASE_URL`] }, sandbox: sb,
+      provider: d.providerFor(j.provider), model: j.model, callOpts: { apiKey, baseUrl: keyRow.baseUrl ?? process.env[`${j.provider.toUpperCase()}_BASE_URL`] ?? (j.provider === 'opencode' ? OPENCODE_BASE : undefined) }, sandbox: sb,
       inspect: async ({ path: ep, port }) => { try { return renderReport(await inspectPage(port ? { mode: 'live', ip: await (sb as any).ip?.(), port } : { mode: 'static', entry: ep, readFile: f => sb!.readFile(f).catch(() => null) })); } catch (e: any) { throw new Error(`inspection failed: ${e.message}${port && !(sb as any).ip ? ' (live inspection needs the Docker sandbox)' : ''}`); } },
       maxSteps: j.maxSteps, signal: ac.signal, stream: true,
       onEvent: e => { if (e.type === 'usage') { inTok += e.inputTokens; outTok += e.outputTokens; } void send(e.type, e); },

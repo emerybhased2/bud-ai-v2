@@ -10,7 +10,7 @@ export interface CallOptions { apiKey: string; signal?: AbortSignal; fetch?: typ
   /** If set, the provider streams and calls this with each text delta; the full ChatResponse is still returned. */
   onTextDelta?: (delta: string) => void }
 export interface Provider { id: ProviderId; chat(req: ChatRequest, opts: CallOptions): Promise<ChatResponse> }
-export type ProviderId = 'openai' | 'anthropic' | 'gemini';
+export type ProviderId = 'openai' | 'anthropic' | 'gemini' | 'opencode';
 export class ProviderError extends Error {
   constructor(public provider: string, public status: number, public body: string) { super(`${provider} API error ${status}: ${body.slice(0, 300)}`); }
 }

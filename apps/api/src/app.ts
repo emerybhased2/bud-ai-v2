@@ -91,6 +91,18 @@ export async function buildApp(opts: AppOptions) {
     return token;
   }
 
+  // Free OpenCode Zen models (public catalogue; free = $0 in and out, chat-completions, tool-capable). Cached 10 min.
+  let zen: { at: number; models: { id: string; name: string; context: number }[] } | null = null;
+  app.get('/catalog/opencode-free', { preHandler: auth }, async () => {
+    if (zen && Date.now() - zen.at < 600_000) return zen.models;
+    try {
+      const r = await (opts.fetchImpl ?? fetch)('https://opencode.ai/zen/v1/models', { headers: { 'user-agent': 'bloom' }, signal: AbortSignal.timeout(8000) }); if (!r.ok) throw new Error(String(r.status));
+      const d: any = await r.json(); const free = (d.data ?? []).filter((m: any) => m.type === 'chat' && m.recommended_api === 'chat-completions' && m.capabilities?.tools?.supported && m.cost?.text?.input?.price === 0 && m.cost?.text?.output?.price === 0)
+        .map((m: any) => ({ id: m.id as string, name: (m.name ?? m.id) as string, context: (m.limit?.context ?? 0) as number }));
+      if (free.length) zen = { at: Date.now(), models: free };
+    } catch { /* fall through to cache / empty: the UI has a built-in fallback list */ }
+    return zen?.models ?? [];
+  });
   app.get('/health', async () => ({ ok: true }));
 
   // ---- auth
@@ -133,7 +145,7 @@ export async function buildApp(opts: AppOptions) {
     const { wid, provider } = req.params as { wid: string; provider: string };
     const b = z.object({ apiKey: z.string().min(8).max(500), baseUrl: z.string().url().max(300).nullable().optional() }).parse(req.body);
     if (b.baseUrl) assertSafeBaseUrl(b.baseUrl, fail);
-    if (!['openai', 'anthropic', 'gemini'].includes(provider)) return fail(400, 'unknown provider');
+    if (!['openai', 'anthropic', 'gemini', 'opencode'].includes(provider)) return fail(400, 'unknown provider');
     await requireRole(req.userId!, wid, 'ADMIN');
     const data = { encrypted: encryptSecret(b.apiKey, opts.masterKey), hint: `…${b.apiKey.slice(-4)}`, baseUrl: b.baseUrl ?? null };
     await prisma.providerKey.upsert({ where: { workspaceId_provider: { workspaceId: wid, provider } }, create: { workspaceId: wid, provider, ...data }, update: data });
@@ -251,7 +263,7 @@ export async function buildApp(opts: AppOptions) {
   }
   app.post('/projects/:id/runs', { preHandler: auth }, async (req, reply) => {
     const p = await projectFor(req, (req.params as any).id, 'MEMBER');
-    const b = z.object({ prompt: z.string().min(1).max(20000), provider: z.enum(['openai', 'anthropic', 'gemini']), model: z.string().min(1).max(100), maxSteps: z.number().int().min(1).max(50).default(25), conversationId: z.string().optional() }).parse(req.body);
+    const b = z.object({ prompt: z.string().min(1).max(20000), provider: z.enum(['openai', 'anthropic', 'gemini', 'opencode']), model: z.string().min(1).max(100), maxSteps: z.number().int().min(1).max(50).default(25), conversationId: z.string().optional() }).parse(req.body);
     const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: p.workspaceId } });
     if (ws.credits <= 0) return fail(402, 'out of credits');
     if (!(await prisma.providerKey.findUnique({ where: { workspaceId_provider: { workspaceId: p.workspaceId, provider: b.provider } } }))) return fail(400, `no ${b.provider} API key configured for this workspace`);

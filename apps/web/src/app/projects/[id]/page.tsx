@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { api, getToken, streamEvents, screenshot, MODELS } from '@/lib/api';
+import { api, getToken, streamEvents, screenshot, MODELS, loadOpencodeModels } from '@/lib/api';
 import { GitPanel } from '@/components/GitPanel';
 import { DeployPanel } from '@/components/DeployPanel';
 const Terminal = dynamic(() => import('@/components/Terminal'), { ssr: false });
@@ -47,6 +47,7 @@ export default function Workbench() {
   async function save(p = active) { if (!p || !dirty(p)) return; await api('PUT', `/projects/${id}/file`, { path: p, content: buffers[p] }); setSaved(s => ({ ...s, [p]: buffers[p] })); }
 
   async function openLive() { setLiveErr(''); try { const r = await api('POST', `/projects/${id}/preview`, { port }); setLive(r.url); } catch (e: any) { setLiveErr(e.message); } }
+  useEffect(() => { loadOpencodeModels(); }, []);
   const [inspecting, setInspecting] = useState(false);
   const inspectBody = () => ({ mode: live ? 'live' : 'static', port, width: VIEWPORTS[vp] === '100%' ? 1280 : parseInt(String(VIEWPORTS[vp]), 10) || 1280 });
   async function takeScreenshot() { setInspecting(true); setLiveErr(''); try { await screenshot(id, inspectBody()); } catch (e: any) { setLiveErr(e.message); } finally { setInspecting(false); } }
