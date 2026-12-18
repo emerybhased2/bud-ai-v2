@@ -5,8 +5,8 @@ import type { Redis } from 'ioredis';
 import type { PrismaClient, Role } from '@bloom/db';
 import { encryptSecret, decryptSecret, newToken } from './crypto.js';
 
-export type Kind = 'github' | 'vercel' | 'netlify' | 'aws' | 'gcp';
-export const KINDS: Kind[] = ['github', 'vercel', 'netlify', 'aws', 'gcp'];
+export type Kind = 'github' | 'vercel' | 'netlify' | 'aws' | 'gcp' | 'telegram' | 'twilio';
+export const KINDS: Kind[] = ['github', 'vercel', 'netlify', 'aws', 'gcp', 'telegram', 'twilio'];
 export interface IntegrationCtx {
   prisma: PrismaClient; redis: Redis; masterKey: string; fetchImpl: typeof fetch; webOrigin: string; apiOrigin: string;
   auth: (req: FastifyRequest) => Promise<void>; requireRole: (uid: string, wid: string, min: Role) => Promise<unknown>; fail: (c: number, m: string) => never;
@@ -30,6 +30,8 @@ const schemas = {
   netlify: z.object({ token: z.string().min(10).max(500) }),
   aws: z.object({ accessKeyId: z.string().min(16).max(128), secretAccessKey: z.string().min(16).max(256), region: z.string().min(2).max(30) }),
   gcp: z.object({ serviceAccountJson: z.string().max(20000) }),
+  telegram: z.object({ botToken: z.string().regex(/^\d{5,}:[\w-]{20,}$/, 'not a Telegram bot token (expected 123456:ABC…)') }),
+  twilio: z.object({ accountSid: z.string().regex(/^AC[a-fA-F0-9]{32}$/), authToken: z.string().min(16).max(64), fromNumber: z.string().regex(/^\+[1-9]\d{6,14}$/, 'use E.164, e.g. +15551234567') }),
 };
 
 export async function registerIntegrationRoutes(app: FastifyInstance, c: IntegrationCtx) {
@@ -45,6 +47,8 @@ export async function registerIntegrationRoutes(app: FastifyInstance, c: Integra
     if (kind === 'github') { const u = await get(`${GITHUB_API()}/user`, { authorization: `Bearer ${body.token}`, accept: 'application/vnd.github+json' }); meta = { login: u.login }; hint = `${u.login} …${body.token.slice(-4)}`; }
     else if (kind === 'vercel') { const u = await get('https://api.vercel.com/v2/user', { authorization: `Bearer ${body.token}` }); meta = { username: u.user?.username }; hint = `${u.user?.username ?? 'vercel'} …${body.token.slice(-4)}`; }
     else if (kind === 'netlify') { const u = await get('https://api.netlify.com/api/v1/user', { authorization: `Bearer ${body.token}` }); meta = { email: u.email }; hint = `…${body.token.slice(-4)}`; }
+    else if (kind === 'telegram') { const u = await get(`https://api.telegram.org/bot${body.botToken}/getMe`, {}); meta = { username: u.result?.username }; hint = `@${u.result?.username ?? 'bot'} …${body.botToken.slice(-4)}`; (body as any).webhookSecret = newToken().slice(0, 40); }
+    else if (kind === 'twilio') { await get(`https://api.twilio.com/2010-04-01/Accounts/${body.accountSid}.json`, { authorization: `Basic ${Buffer.from(`${body.accountSid}:${body.authToken}`).toString('base64')}` }); meta = { from: body.fromNumber }; hint = `${body.fromNumber} …${body.authToken.slice(-4)}`; }
     else if (kind === 'aws') { hint = `${body.accessKeyId.slice(0, 4)}…${body.accessKeyId.slice(-4)} (${body.region})`; meta = { region: body.region }; }
     else { try { const j = JSON.parse(body.serviceAccountJson); createPrivateKey(j.private_key); if (!j.client_email) throw new Error('no client_email'); hint = j.client_email; meta = { projectId: j.project_id }; } catch { return c.fail(400, 'invalid service account JSON'); } }
     await saveCreds(prisma, c.masterKey, wid, kind, body, hint, meta); await c.audit(wid, req.userId, 'integration.set', { kind }); return { kind, hint, meta };

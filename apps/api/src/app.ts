@@ -7,6 +7,11 @@ import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
 import { registerDeployRoutes } from './deploy-routes.js';
 import { registerGitRoutes } from './git-routes.js';
+import { MachineHub, registerMachineRoutes } from './machines.js';
+import { createWorkerQueue, startWorkerEngine, type WorkerDeps } from './worker/engine.js';
+import { registerWorkerRoutes } from './worker/routes.js';
+import { registerChannelRoutes, makeNotifier } from './channels.js';
+import type { BrowserOptions } from './worker/browser.js';
 import { registerGeneratorRoutes } from './generator-routes.js';
 import { getTemplate } from '@bloom/templates';
 import { registerIntegrationRoutes } from './integrations.js';
@@ -20,7 +25,7 @@ import { createRunQueue, startWorker, newRedis, emit, keys, type RunJob, type Sa
 import { ProcessSandbox, DockerSandbox } from '@bloom/sandbox';
 import { hashPassword, verifyPassword, newToken, sha256, encryptSecret, decryptSecret } from './crypto.js';
 
-export interface AppOptions { prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean;
+export interface AppOptions { workerBrowser?: BrowserOptions; workerCheckIp?: (ip: string) => boolean; workerMaxSteps?: number; prisma?: PrismaClient; masterKey: string; providerFor?: (id: string) => Provider; rateLimitMax?: number; logger?: boolean;
   /** Creates the execution sandbox for a run. Default: SANDBOX_DRIVER env ('docker' | 'process'). */
   /** Creates/attaches the project's workspace sandbox. Default per SANDBOX_DRIVER ('docker' persistent per-project container | 'process' dev only). */
   sandboxFactory?: WorkspaceFactory; previewDomain?: string; reapIntervalMs?: number;
@@ -254,6 +259,16 @@ export async function buildApp(opts: AppOptions) {
   await registerIntegrationRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, webOrigin, apiOrigin, auth, requireRole, fail, audit });
   await registerGeneratorRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, audit });
   await registerGitRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, auth, projectFor: projectFor as any, requireRole, fail, audit });
+  // ---- Phase 7: AI Worker
+  const hub = new MachineHub(); app.decorate('machineHub', hub);
+  const wq = `${opts.queueName ?? 'agent-runs'}-worker`; const wqueue = createWorkerQueue(redis, wq); let workerDeps!: WorkerDeps;
+  const notifier = makeNotifier({ prisma, redis, masterKey: opts.masterKey, fetchImpl });
+  workerDeps = { prisma, redisUrl, redis, masterKey: opts.masterKey, providerFor, fetchImpl, hub, notifier, queueName: wq, inline: opts.inlineWorker !== false, browserOptions: opts.workerBrowser, checkIp: opts.workerCheckIp, maxSteps: opts.workerMaxSteps };
+  const wengine = workerDeps.inline ? startWorkerEngine(workerDeps, wqueue) : undefined;
+  app.addHook('onClose', async () => { await wengine?.close(); await wqueue.close(); });
+  await registerMachineRoutes(app, { prisma, redis, hub, auth, requireRole, fail, audit });
+  await registerWorkerRoutes(app, { prisma, redis, deps: workerDeps, queue: wqueue, auth, requireRole, fail, audit });
+  await registerChannelRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, apiOrigin: opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`, deps: () => workerDeps, queue: wqueue, auth, requireRole, fail, audit }, notifier);
   await registerDeployRoutes(app, { prisma, redisUrl, redis, masterKey: opts.masterKey, fetchImpl, factory: sandboxFactory, queueName: opts.queueName, inlineWorker: opts.inlineWorker !== false, pollMs: opts.deployPollMs, aws: opts.awsFactory, auth, projectFor: projectFor as any, fail, audit });
   await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
   const dk = (args: string[]) => new Promise<string>(res => execFile('docker', args, (_e, out) => res(String(out ?? ''))));
@@ -319,3 +334,5 @@ export async function buildApp(opts: AppOptions) {
 
   return app;
 }
+
+declare module 'fastify' { interface FastifyInstance { machineHub: MachineHub } }

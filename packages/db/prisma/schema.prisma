@@ -66,6 +66,12 @@ model Workspace {
   auditLogs   AuditLog[]
   usage       UsageRecord[]
   integrations Integration[]
+  workerTasks  WorkerTask[]
+  skills       Skill[]
+  memories     Memory[]
+  machines     Machine[]
+  automations  Automation[]
+  channelLinks ChannelLink[]
 }
 model Membership {
   userId      String
@@ -202,4 +208,91 @@ model Deployment {
   createdAt DateTime @default(now())
   finishedAt DateTime?
   @@index([projectId, createdAt])
+}
+
+// ---- Phase 7: AI Worker ----
+model WorkerTask {
+  id          String     @id @default(cuid())
+  workspaceId String
+  userId      String?
+  title       String
+  prompt      String
+  provider    String
+  model       String
+  autonomy    String     @default("ask")
+  source      String     @default("ui")
+  status      RunStatus  @default(RUNNING)
+  result      String?
+  error       String?
+  steps       Int        @default(0)
+  machineId   String?
+  automationId String?
+  createdAt   DateTime   @default(now())
+  finishedAt  DateTime?
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, createdAt])
+}
+model Skill {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  name         String
+  description  String
+  instructions String
+  triggers     String[]
+  enabled      Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@unique([workspaceId, name])
+}
+model Memory {
+  id          String   @id @default(cuid())
+  workspaceId String
+  content     String
+  tags        String[]
+  source      String   @default("user")
+  createdAt   DateTime @default(now())
+  lastUsedAt  DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId])
+}
+model Machine {
+  id          String    @id @default(cuid())
+  workspaceId String
+  name        String
+  platform    String    @default("")
+  rootDir     String    @default("")
+  tokenHash   String    @unique
+  lastSeenAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId])
+}
+model Automation {
+  id          String    @id @default(cuid())
+  workspaceId String
+  userId      String?
+  name        String
+  prompt      String
+  provider    String
+  model       String
+  autonomy    String    @default("ask")
+  cron        String?
+  hookHash    String?   @unique
+  enabled     Boolean   @default(true)
+  lastRunAt   DateTime?
+  lastStatus  String?
+  createdAt   DateTime  @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId])
+}
+model ChannelLink {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  kind        String
+  externalId  String
+  createdAt   DateTime @default(now())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@unique([kind, externalId])
 }

@@ -122,4 +122,15 @@ describe('agent tools + resilience', () => {
     expect((events.find(e => e.type === 'tool_result' && e.call.id === '2') as any).isError).toBe(true);
     const seen2: string[][] = []; seen.length = 0; await runAgent('x', { provider: mk([]), model: 'x', callOpts: { apiKey: 'k' }, sandbox: sb }); expect(seen[0]).not.toContain('inspect_preview'); void seen2;
   });
+  it('worker mode: only declared custom tools exist; approvals flow through; coding tools are unreachable', async () => {
+    const mk = (calls: any[]): Provider => { let n = 0; return { id: 'openai', async chat() { return n++ === 0 ? { text: '', toolCalls: calls, stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } } as any : { text: 'fin', toolCalls: [], stopReason: 'end', usage: { inputTokens: 1, outputTokens: 1 } } as any; } } as any; };
+    const events: AgentEvent[] = []; const asked: string[] = [];
+    await runAgent('go', { provider: mk([tc('1', 'greet', { who: 'x' }), tc('2', 'danger', {}), tc('3', 'write_file', { path: 'a', content: 'b' }), tc('4', 'run_command', { command: 'echo hi' })]), model: 'x', callOpts: { apiKey: 'k' }, sandbox: sb, noProjectContext: true,
+      toolSet: [{ name: 'greet', description: 'g', parameters: { type: 'object', properties: {} } }, { name: 'danger', description: 'd', parameters: { type: 'object', properties: {} } }],
+      customTools: { greet: async a => `hello ${a.who}`, danger: async (_a, ctx) => (await ctx.approve('really?')) ? 'done' : 'refused', write_file: async () => 'SHOULD NOT RUN' },
+      approve: async (_c, r) => { asked.push(r); return false; }, onEvent: e => events.push(e) });
+    const res = (id: string) => events.find(e => e.type === 'tool_result' && e.call.id === id) as any;
+    expect(res('1').result).toBe('hello x'); expect(res('2').result).toBe('refused'); expect(asked).toEqual(['really?']); expect(events.some(e => e.type === 'approval_required')).toBe(true);
+    expect(res('3').isError).toBe(true); expect(res('3').result).toContain('Unknown tool'); expect(res('4').isError).toBe(true); expect(await sb.listFiles()).toEqual([]);
+  });
 });

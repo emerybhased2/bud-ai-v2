@@ -20,7 +20,7 @@ export async function registerWorkspaceRoutes(app: FastifyInstance, c: Ctx) {
   const dockerOnly = async (projectId: string) => { const sb = await openWorkspace({ prisma, redis, factory }, projectId); if (!(sb instanceof DockerSandbox)) return c.fail(501, 'terminal and live preview require SANDBOX_DRIVER=docker'); return sb; };
 
   // ---- terminal (WebSocket + one-time ticket; browsers can't set Authorization on WS)
-  await app.register((await import('@fastify/websocket')).default);
+  if (!app.hasDecorator('websocketServer')) await app.register((await import('@fastify/websocket')).default);
   app.post('/projects/:id/terminal-ticket', { preHandler: c.auth }, async (req) => {
     const p = await c.projectFor(req, (req.params as any).id, 'MEMBER'); const t = tok();
     await redis.set(`tt:${t}`, `${p.id}:${req.userId}`, 'EX', 60); return { ticket: t };

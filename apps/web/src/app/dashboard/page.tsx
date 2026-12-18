@@ -42,6 +42,7 @@ export default function Dashboard() {
         <div className="flex items-center gap-3 text-sm text-[var(--muted)]">
           {me && <select aria-label="Workspace" className="input !w-auto !py-1" value={wid} onChange={e => switchWs(e.target.value)}>{me.workspaces.map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>}
           {ws && <span>{ws.role} · {ws.plan} · {ws.credits} credits</span>}
+          <Link href="/worker" className="btn-ghost">AI Worker</Link>
           <Link href="/settings" className="btn-ghost">Settings</Link>
           <button className="btn-ghost" onClick={() => { api('POST', '/auth/logout').catch(() => {}); setToken(null); r.push('/login'); }}>Sign out</button>
         </div>

@@ -16,6 +16,7 @@ const mock = http.createServer((req, res) => { let b = ''; req.on('data', d => b
   const call = (name, args) => sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: `c${doneSince}`, function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: 'tool_calls' }] }, { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20 } }]);
   const say = (t) => sse([{ choices: [{ delta: { content: t.slice(0, 5) } }] }, { choices: [{ delta: { content: t.slice(5) }, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5 } }]);
   if (!body.stream) return res.end('{}');
+  if (/WORKER-E2E/.test(lastUser)) return say('Worker finished: answer is 42.');
   if (/server/i.test(lastUser)) { if (doneSince === 0) return call('write_file', { path: 'server.js', content: 'require("http").createServer((q,s)=>s.end("<h1>hello-preview</h1>")).listen(3000,"0.0.0.0")' }); if (doneSince === 1) return call('start_server', { command: 'node server.js', port: 3000 }); return say('Server is running.'); }
   if (doneSince === 0) return call('write_file', { path: 'index.html', content: '<html><body><h1 id="hi">Hello from Bloom</h1></body></html>' });
   return say('Built your page.'); }); }).listen(4199);
@@ -92,6 +93,15 @@ try {
   await page.getByRole('button', { name: 'Code' }).click(); await page.getByRole('button', { name: 'src/app.js', exact: true }).click(); await page.waitForTimeout(1500);
   await page.evaluate(() => (window).monaco?.editor.getModels()[0].setValue('export const x = ;')); await page.waitForTimeout(300); await page.keyboard.press('Control+s'); await page.waitForTimeout(800);
   await page.getByRole('button', { name: 'Validate' }).click(); await page.getByTestId('validation').getByText(/FAILED/).waitFor({ timeout: 90000 }); ok(true, 'validate: a syntax error is reported as FAILED');
+  // Phase 7: AI Worker UI
+  await page.goto(`${WEB}/dashboard`); await page.getByRole('link', { name: 'AI Worker' }).click(); await page.waitForURL('**/worker');
+  await page.getByTestId('wtab-skills').click(); await page.getByLabel('Skill name').fill('house-style'); await page.getByLabel('Skill description').fill('How we write'); await page.getByLabel('Skill instructions').fill('Be brief.'); await page.getByRole('button', { name: 'Add skill' }).click(); await page.getByTestId('skill-list').getByText('house-style').waitFor(); ok(true, 'worker: skill created');
+  await page.getByTestId('wtab-memory').click(); await page.getByLabel('Memory text').fill('Prefers EUR'); await page.getByRole('button', { name: 'Remember' }).click(); await page.getByTestId('memory-list').getByText('Prefers EUR').waitFor(); ok(true, 'worker: memory saved');
+  await page.getByTestId('wtab-automations').click(); await page.getByLabel('Automation name').fill('nightly'); await page.getByLabel('Automation prompt').fill('WORKER-E2E nightly'); await page.getByLabel('Cron').fill('0 3 * * *'); await page.getByRole('button', { name: 'Create automation' }).click(); await page.getByTestId('automation-list').getByText('nightly').waitFor(); ok(true, 'worker: cron automation created');
+  await page.getByTestId('wtab-machines').click(); await page.getByRole('button', { name: 'Generate pairing code' }).click(); ok(/^[A-Z0-9-]{6,}$/i.test((await page.getByTestId('pair-code').innerText()).trim()), 'worker: machine pairing code shown');
+  await page.getByTestId('wtab-channels').click(); await page.getByRole('button', { name: 'Link Telegram' }).click(); ok(/\/link/.test(await page.getByTestId('link-code').innerText()), 'worker: telegram link code shown');
+  await page.getByTestId('wtab-tasks').click(); await page.getByLabel('Provider').first().selectOption('openai'); await page.getByLabel('Task prompt').fill('WORKER-E2E what is the answer?'); await page.getByRole('button', { name: 'Start task' }).click();
+  await page.getByTestId('task-result').getByText('answer is 42').waitFor({ timeout: 60000 }); ok((await page.getByTestId('task-status').innerText()).includes('COMPLETED'), 'worker: task ran to completion and result shown');
   // password reset
   const before = apiOut.length; await page.evaluate(() => localStorage.clear()); await page.goto(`${WEB}/forgot`); await page.getByPlaceholder('Email').fill(email); await page.getByRole('button', { name: 'Send reset link' }).click();
   const rlink = await mailLink(/http:\/\/127\.0\.0\.1:3100\/reset\?token=[\w-]+/, before); await page.goto(rlink); await page.getByPlaceholder(/New password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Update password' }).click(); await page.waitForURL('**/login');

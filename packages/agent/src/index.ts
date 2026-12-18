@@ -23,12 +23,15 @@ export interface AgentConfig {
   approve?: (call: ToolCall, reason: string) => Promise<boolean>;
   /** Enables the inspect_preview tool: load the page in a headless browser and return a text report. */
   inspect?: (args: { path?: string; port?: number }) => Promise<string>;
+  /** Worker mode: replace the coding toolset with these tools; handlers live in customTools. */
+  toolSet?: ToolDef[]; customTools?: Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal; approve: (reason: string) => Promise<boolean> }) => Promise<string>>;
+  /** Skip the project file-tree context block (worker tasks have no project). */ noProjectContext?: boolean;
   onEvent?: (e: AgentEvent) => void;
   audit?: (entry: { tool: string; args: unknown; outcome: 'ok' | 'error' | 'denied' }) => void;
 }
 
 export const INSPECT_TOOL: ToolDef = { name: 'inspect_preview', description: 'Open the app in a real headless browser and report what a user would see: HTTP status, title, visible text, uncaught JS errors, console errors, failed requests, broken images, horizontal overflow. Pass port to inspect a running dev server (started with start_server); otherwise a static HTML file (path, default index.html) is rendered. Use it after building UI to verify it actually works, and to debug blank or broken pages.', parameters: { type: 'object', properties: { path: { type: 'string' }, port: { type: 'number' } } } };
-export const toolsFor = (cfg: { inspect?: unknown }): ToolDef[] => cfg.inspect ? [...TOOLS, INSPECT_TOOL] : TOOLS;
+export const toolsFor = (cfg: { inspect?: unknown; toolSet?: ToolDef[] }): ToolDef[] => cfg.toolSet ? cfg.toolSet : cfg.inspect ? [...TOOLS, INSPECT_TOOL] : TOOLS;
 
 const TEMPLATE_TOOL: ToolDef = { name: 'apply_template', description: 'Start from (or extend with) a vetted, tested template instead of writing boilerplate from scratch. Base templates scaffold a new project; add-ons (auth, payments, database) merge into an existing project without overwriting files. Available: ' + catalog().map(t => `${t.id} [${t.category}${t.addon ? ', add-on' : ''}] ${t.description}`).join(' | '), parameters: { type: 'object', properties: { id: { type: 'string' }, force: { type: 'boolean', description: 'base templates only: overwrite existing files' } }, required: ['id'] } };
 const VALIDATE_TOOL: ToolDef = { name: 'validate_project', description: 'Check the project: JSON/JS syntax, HTML structure, local asset references, hard-coded secrets, manifest/schema sanity, and (when dependencies are available) run npm run build / npm test. Returns pass/fail/warn/skip per check. Run it before declaring work finished and fix every failure. Pass install=true to run npm install first (needs network).', parameters: { type: 'object', properties: { install: { type: 'boolean' } } } };
@@ -54,6 +57,10 @@ const str = (v: unknown, name: string) => { if (typeof v !== 'string') throw new
 
 export async function executeTool(call: ToolCall, cfg: AgentConfig): Promise<string> {
   const { sandbox } = cfg; const a = call.args;
+  if (cfg.toolSet) { // worker mode: only the declared tools exist
+    const h = cfg.customTools?.[call.name]; if (!h || !cfg.toolSet.some(t => t.name === call.name)) throw new Error(`Unknown tool: ${call.name}`);
+    return h(a, { signal: cfg.signal, approve: async reason => { cfg.onEvent?.({ type: 'approval_required', call, reason }); return cfg.approve ? cfg.approve(call, reason) : false; } });
+  }
   switch (call.name) {
     case 'list_files': return (await sandbox.listFiles()).join('\n') || '(empty)';
     case 'read_file': {
@@ -157,7 +164,7 @@ export async function runAgent(prompt: string, cfg: AgentConfig, history: Messag
     if (cfg.signal?.aborted) return finish('aborted');
     steps++;
     let res;
-    const system = (cfg.system ?? DEFAULT_SYSTEM) + `\n\n${await buildProjectContext(cfg.sandbox).catch(() => '')}`;
+    const system = (cfg.system ?? DEFAULT_SYSTEM) + (cfg.noProjectContext ? '' : `\n\n${await buildProjectContext(cfg.sandbox).catch(() => '')}`);
     const view = compactMessages(messages, cfg.contextBudgetTokens ?? 60_000);
     const callOpts = { ...cfg.callOpts, signal: cfg.signal, ...(cfg.stream ? { onTextDelta: (d: string) => emit({ type: 'text_delta', delta: d }) } : {}) };
     let lastErr: any;

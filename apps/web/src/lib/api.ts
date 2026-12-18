@@ -12,8 +12,8 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
 
 export interface SseMsg { event: string; data: any }
 /** Subscribe to a run's replayable SSE stream (GET). Resolves when the stream ends. */
-export async function streamEvents(runId: string, onMsg: (m: SseMsg) => void, signal?: AbortSignal) {
-  const res = await fetch(`/api/runs/${runId}/events`, { signal, headers: { authorization: `Bearer ${getToken()}` } });
+export async function streamEvents(runId: string, onMsg: (m: SseMsg) => void, signal?: AbortSignal, path = `/runs/${runId}/events`) {
+  const res = await fetch(`/api${path}`, { signal, headers: { authorization: `Bearer ${getToken()}` } });
   if (!res.ok || !res.body) { const d = await res.json().catch(() => ({})); throw new ApiError(res.status, d.error ?? res.statusText); }
   const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
   for (;;) {

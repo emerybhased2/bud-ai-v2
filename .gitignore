@@ -6,3 +6,4 @@ dist
 workspaces/
 packages/*/src/**/*.js
 packages/*/src/**/*.d.ts
+dump.rdb

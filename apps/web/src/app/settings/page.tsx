@@ -85,6 +85,8 @@ const INTEGRATIONS: { kind: string; label: string; help: string; fields: { key: 
   { kind: 'vercel', label: 'Vercel', help: 'Token from vercel.com/account/tokens.', fields: [{ key: 'token', label: 'API token', secret: true }, { key: 'teamId', label: 'Team ID (optional)' }] },
   { kind: 'netlify', label: 'Netlify', help: 'Personal access token from Netlify user settings.', fields: [{ key: 'token', label: 'Access token', secret: true }] },
   { kind: 'aws', label: 'AWS S3', help: 'IAM key with s3:PutObject/ListBucket (+ cloudfront:CreateInvalidation if used).', fields: [{ key: 'accessKeyId', label: 'Access key ID' }, { key: 'secretAccessKey', label: 'Secret access key', secret: true }, { key: 'region', label: 'Region (e.g. us-east-1)' }] },
+  { kind: 'telegram', label: 'Telegram bot', help: 'Bot token from @BotFather. Lets the AI Worker message you and take YES/NO approvals (then use Worker → Channels).', fields: [{ key: 'botToken', label: 'Bot token', secret: true }] },
+  { kind: 'twilio', label: 'Twilio SMS', help: 'Account SID, auth token and your Twilio number (E.164). Used for SMS notifications and replies.', fields: [{ key: 'accountSid', label: 'Account SID' }, { key: 'authToken', label: 'Auth token', secret: true }, { key: 'fromNumber', label: 'From number (+1555…)' }] },
   { kind: 'gcp', label: 'Google Cloud Storage', help: 'Service-account JSON key with Storage Object Admin on the bucket.', fields: [{ key: 'serviceAccountJson', label: 'Service account JSON', secret: true, area: true }] },
 ];
 function IntegrationsTab({ ws, note, guard }: TabProps & { ws: any }) {
