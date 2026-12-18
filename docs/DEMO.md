@@ -21,7 +21,7 @@ EOF
 docker compose -f docker-compose.prod.yml --env-file .env up -d --build
 ```
 Open http://localhost:3000. Values: `API_URL=http://api:4000` (the web container reaches the API by its compose name), `NEXT_PUBLIC_API_WS=ws://localhost:4000` (your browser reaches the API on your own machine, so plain `ws` is fine).
-Notes: on Mac/Windows Docker Desktop there is no `getent group docker`; the socket group differs, so you may need `DOCKER_GID=0` or Docker Desktop's setting. `docker-compose.prod.yml` passes `API_URL`/`NEXT_PUBLIC_API_WS` as runtime env only; if the web build doesn't pick them up, rebuild the web image with `--build-arg API_URL=… --build-arg NEXT_PUBLIC_API_WS=…`.
+Note: on Mac/Windows Docker Desktop there is no `getent group docker`; the socket group differs, so you may need `DOCKER_GID=0` or Docker Desktop's setting. Compose passes both URLs to the web build as build args; change them and re-run with `--build`.
 
 ## B. API on your computer, web on Render, via a temporary HTTPS tunnel
 1. Start only the API stack as in A, but without the web service: `docker compose -f docker-compose.prod.yml --env-file .env up -d postgres redis api`.

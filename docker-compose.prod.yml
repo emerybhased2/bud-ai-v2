@@ -37,9 +37,9 @@ services:
     group_add: ["${DOCKER_GID:?set DOCKER_GID (getent group docker | cut -d: -f3)}"]
     ports: ["127.0.0.1:4000:4000"]
   web:
-    build: { context: ., dockerfile: Dockerfile.web }
+    # API_URL and NEXT_PUBLIC_API_WS are baked into the web build (see Dockerfile.web), so they are build args here
+    build: { context: ., dockerfile: Dockerfile.web, args: { API_URL: "${API_URL:-http://api:4000}", NEXT_PUBLIC_API_WS: "${NEXT_PUBLIC_API_WS:?set NEXT_PUBLIC_API_WS, e.g. wss://api.example.com}" } }
     restart: unless-stopped
-    environment: { API_URL: "http://api:4000" }
     depends_on: [api]
     ports: ["127.0.0.1:3000:3000"]
 volumes: { pgdata: {}, redisdata: {} }
