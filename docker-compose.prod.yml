@@ -31,6 +31,11 @@ services:
       STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
       STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
       SMTP_URL: "${SMTP_URL:-}"
+      MAIL_FROM: "${MAIL_FROM:-}"
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+      GITHUB_CLIENT_ID: "${GITHUB_CLIENT_ID:-}"
+      GITHUB_CLIENT_SECRET: "${GITHUB_CLIENT_SECRET:-}"
     # The sandbox bind-mounts WORKSPACES_DIR into containers via the HOST docker daemon, so the path must be IDENTICAL on the host and in this
     # container (a named volume would resolve to a different, empty host path). Prepare it once: sudo install -d -o 10001 -g 10001 /var/lib/bloom
     volumes: ["/var/lib/bloom:/var/lib/bloom", "/var/run/docker.sock:/var/run/docker.sock"]
