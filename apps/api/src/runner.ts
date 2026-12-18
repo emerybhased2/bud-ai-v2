@@ -1,3 +1,4 @@
+import { inspectPage, renderReport } from './inspect.js';
 import { Queue, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
 import type { PrismaClient } from '@bloom/db';
@@ -50,6 +51,7 @@ async function processRun(job: Job<RunJob>, d: RunnerDeps, r: Redis) {
 
     const res = await runAgent(j.prompt, {
       provider: d.providerFor(j.provider), model: j.model, callOpts: { apiKey, baseUrl: keyRow.baseUrl ?? process.env[`${j.provider.toUpperCase()}_BASE_URL`] }, sandbox: sb,
+      inspect: async ({ path: ep, port }) => { try { return renderReport(await inspectPage(port ? { mode: 'live', ip: await (sb as any).ip?.(), port } : { mode: 'static', entry: ep, readFile: f => sb!.readFile(f).catch(() => null) })); } catch (e: any) { throw new Error(`inspection failed: ${e.message}${port && !(sb as any).ip ? ' (live inspection needs the Docker sandbox)' : ''}`); } },
       maxSteps: j.maxSteps, signal: ac.signal, stream: true,
       onEvent: e => { if (e.type === 'usage') { inTok += e.inputTokens; outTok += e.outputTokens; } void send(e.type, e); },
       approve: async (call, reason) => {

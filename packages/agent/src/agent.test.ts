@@ -113,4 +113,13 @@ describe('agent tools + resilience', () => {
     expect(events.filter(e => e.type === 'text_delta').map((e: any) => e.delta).join('')).toBe('Hello');
     expect(sys).toContain('package.json'); expect(sys).toContain('"name":"demo"');
   });
+  it('inspect_preview is offered only when configured, validates the port, and returns the report text', async () => {
+    const seen: string[][] = []; const mk = (calls: any[]): Provider => { let n = 0; return { id: 'openai', async chat(req: any) { seen.push(req.tools.map((t: any) => t.name)); return n++ === 0 ? { text: '', toolCalls: calls, stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } } as any : { text: 'ok', toolCalls: [], stopReason: 'end', usage: { inputTokens: 1, outputTokens: 1 } } as any; } } as any; };
+    const events: AgentEvent[] = []; const got: any[] = [];
+    await runAgent('check', { provider: mk([tc('1', 'inspect_preview', { port: 3000 }), tc('2', 'inspect_preview', { port: 80 })]), model: 'x', callOpts: { apiKey: 'k' }, sandbox: sb, inspect: async a => { got.push(a); return 'Title: Hi\nUncaught JS errors (1)'; }, onEvent: e => events.push(e) });
+    expect(seen[0]).toContain('inspect_preview'); expect(got).toEqual([{ path: undefined, port: 3000 }]);
+    expect((events.find(e => e.type === 'tool_result' && e.call.id === '1') as any).result).toContain('Uncaught JS errors');
+    expect((events.find(e => e.type === 'tool_result' && e.call.id === '2') as any).isError).toBe(true);
+    const seen2: string[][] = []; seen.length = 0; await runAgent('x', { provider: mk([]), model: 'x', callOpts: { apiKey: 'k' }, sandbox: sb }); expect(seen[0]).not.toContain('inspect_preview'); void seen2;
+  });
 });

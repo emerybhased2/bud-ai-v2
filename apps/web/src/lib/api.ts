@@ -38,3 +38,10 @@ export async function download(path: string, fallbackName: string) {
   const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName;
   const url = URL.createObjectURL(await res.blob()); Object.assign(document.createElement('a'), { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** Capture a PNG of the preview in the server-side headless browser and download it. */
+export async function screenshot(projectId: string, body: object) {
+  const res = await fetch(`/api/projects/${projectId}/screenshot`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${getToken()}` }, body: JSON.stringify(body) });
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new ApiError(res.status, d.error ?? res.statusText); }
+  const url = URL.createObjectURL(await res.blob()); Object.assign(document.createElement('a'), { href: url, download: `preview-${Date.now()}.png` }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

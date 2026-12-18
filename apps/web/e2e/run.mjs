@@ -52,6 +52,8 @@ try {
   await page.getByRole('button', { name: 'Preview' }).click();
   const fr = page.frameLocator('iframe[title=preview]'); await fr.locator('#hi').waitFor(); ok((await fr.locator('#hi').textContent()) === 'Hello from Bloom', 'static preview renders generated page');
   await page.getByRole('button', { name: 'mobile' }).click(); ok(Math.round((await page.locator('iframe[title=preview]').boundingBox()).width) <= 390, 'mobile viewport width');
+  const [shot] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Screenshot' }).click()]); const sp = await shot.path(); ok(/\.png$/.test(shot.suggestedFilename()) && (await import('node:fs')).readFileSync(sp).subarray(1, 4).toString() === 'PNG', 'preview screenshot (server-side Chromium) downloads as a PNG');
+  await page.getByRole('button', { name: 'Debug with AI' }).click(); await page.waitForFunction(() => /Hello from Bloom/.test(document.querySelector('textarea')?.value ?? '')); ok(true, 'Debug with AI: headless-browser report (visible text) lands in the chat prompt');
   await page.getByRole('button', { name: 'Code' }).click();
   // file ops + content search
   await page.getByLabel('New file').click(); await page.getByRole('button', { name: 'notes/todo.md', exact: true }).waitFor(); ok(true, 'new file created');

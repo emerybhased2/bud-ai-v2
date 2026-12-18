@@ -6,7 +6,8 @@ import * as pty from 'node-pty';
 import type { Redis } from 'ioredis';
 import type { PrismaClient } from '@bloom/db';
 import { DockerSandbox } from '@bloom/sandbox';
-import { openWorkspace, syncOut, usedKey, IDLE_SECONDS, type WorkspaceFactory } from './workspace.js';
+import { inspectPage, renderReport } from './inspect.js';
+import { openWorkspace, syncOut, usedKey, workspacesDir, IDLE_SECONDS, type WorkspaceFactory } from './workspace.js';
 
 interface Ctx {
   prisma: PrismaClient; redis: Redis; factory: WorkspaceFactory; previewDomain: string;
@@ -57,6 +58,25 @@ export async function registerWorkspaceRoutes(app: FastifyInstance, c: Ctx) {
     await redis.set(`pv:${t}`, JSON.stringify({ projectId: p.id, port }), 'EX', 3600);
     return { url: `http://${t}.${c.previewDomain}/`, expiresIn: 3600 };
   });
+  // ---- visual inspection (Task 45): real headless Chromium, network closed (see inspect.ts)
+  const inspectBody = z.object({ mode: z.enum(['static', 'live']).default('static'), port: z.number().int().min(1024).max(65535).default(3000), path: z.string().max(300).optional(), urlPath: z.string().max(300).optional(),
+    width: z.number().int().min(240).max(2560).default(1280), height: z.number().int().min(240).max(2000).default(800), fullPage: z.boolean().default(false) });
+  async function doInspect(req: FastifyRequest, screenshot: boolean) {
+    const p = await c.projectFor(req, (req.params as any).id, 'MEMBER'); const b = inspectBody.parse(req.body ?? {});
+    let o: Parameters<typeof inspectPage>[0];
+    if (b.mode === 'live') { const sb = await openWorkspace({ prisma, redis, factory }, p.id); if (!(sb instanceof DockerSandbox)) return c.fail(400, 'live inspection requires SANDBOX_DRIVER=docker'); const ip = await sb.ip().catch(() => null); if (!ip) return c.fail(409, 'workspace is not running; start the dev server first'); o = { mode: 'live', ip, port: b.port, urlPath: b.urlPath }; }
+    else { const live = await openLive(p.id); if (live) await syncOut(prisma, p.id, live); const rows = new Map((await prisma.projectFile.findMany({ where: { projectId: p.id } })).map(f => [f.path, f.content])); o = { mode: 'static', entry: b.path, readFile: async f => rows.get(f) ?? null }; }
+    let rep; try { rep = await inspectPage({ ...o, viewport: { width: b.width, height: b.height }, screenshot, fullPage: b.fullPage }); } catch (e: any) { return c.fail(503, `inspection unavailable: ${String(e.message).split('\n')[0]}`); }
+    await prisma.auditLog.create({ data: { workspaceId: p.workspaceId, userId: req.userId, action: screenshot ? 'preview.screenshot' : 'preview.inspect', detail: { mode: b.mode } } }).catch(() => {});
+    return rep;
+  }
+  const openLive = async (projectId: string) => (await redis.exists(usedKey(projectId))) ? factory(`${workspacesDir()}/${projectId}`, projectId).catch(() => null) : null;
+  app.post('/projects/:id/inspect', { preHandler: c.auth }, async req => { const { screenshot, ...r } = await doInspect(req, false) as any; return { ...r, report: renderReport({ screenshot, ...r }) }; });
+  app.post('/projects/:id/screenshot', { preHandler: c.auth }, async (req, reply) => {
+    const r = await doInspect(req, true) as any; if (!r.screenshot) return c.fail(502, 'could not capture a screenshot');
+    return reply.header('content-type', 'image/png').header('cache-control', 'no-store').send(r.screenshot);
+  });
+
   const hostRe = new RegExp(`^([a-f0-9]{30})\\.${c.previewDomain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
   const ipCache = new Map<string, { ip: string; at: number }>();
   app.addHook('onRequest', async (req, reply) => {

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { api, getToken, streamEvents, MODELS } from '@/lib/api';
+import { api, getToken, streamEvents, screenshot, MODELS } from '@/lib/api';
 import { GitPanel } from '@/components/GitPanel';
 import { DeployPanel } from '@/components/DeployPanel';
 const Terminal = dynamic(() => import('@/components/Terminal'), { ssr: false });
@@ -47,6 +47,14 @@ export default function Workbench() {
   async function save(p = active) { if (!p || !dirty(p)) return; await api('PUT', `/projects/${id}/file`, { path: p, content: buffers[p] }); setSaved(s => ({ ...s, [p]: buffers[p] })); }
 
   async function openLive() { setLiveErr(''); try { const r = await api('POST', `/projects/${id}/preview`, { port }); setLive(r.url); } catch (e: any) { setLiveErr(e.message); } }
+  const [inspecting, setInspecting] = useState(false);
+  const inspectBody = () => ({ mode: live ? 'live' : 'static', port, width: VIEWPORTS[vp] === '100%' ? 1280 : parseInt(String(VIEWPORTS[vp]), 10) || 1280 });
+  async function takeScreenshot() { setInspecting(true); setLiveErr(''); try { await screenshot(id, inspectBody()); } catch (e: any) { setLiveErr(e.message); } finally { setInspecting(false); } }
+  async function debugWithAi() {
+    setInspecting(true); setLiveErr('');
+    try { const r = await api('POST', `/projects/${id}/inspect`, inspectBody()); setPrompt(`The preview looks wrong. Here is a report from a headless browser. Find and fix the problems.\n\n${r.report}`); }
+    catch (e: any) { setLiveErr(e.message); } finally { setInspecting(false); }
+  }
   async function refreshPreview() {
     const all: Record<string, string> = {};
     await Promise.all(files.filter(f => /\.(html|css|js)$/.test(f) && !f.includes('node_modules')).map(async f => { all[f] = (await api('GET', `/projects/${id}/file?path=${encodeURIComponent(f)}`)).content; }));
@@ -168,7 +176,8 @@ export default function Workbench() {
               <input aria-label="Dev server port" className="input !w-24 !py-1" type="number" value={port} onChange={e => setPort(Number(e.target.value))} />
               <button className="btn-ghost" onClick={openLive}>Live (dev server)</button>
               {live && <button className="btn-ghost" onClick={() => { setLive(null); refreshPreview(); }}>Static</button>}
-              <button className="btn-ghost ml-auto" onClick={() => live ? setLive(l => l + '') : refreshPreview()}>Reload</button></div>
+              <button className="btn-ghost ml-auto" disabled={inspecting} onClick={takeScreenshot}>Screenshot</button><button className="btn-ghost" disabled={inspecting} onClick={debugWithAi} title="Inspect the page in a headless browser and send the report to the agent">Debug with AI</button>
+              <button className="btn-ghost" onClick={() => live ? setLive(l => l + '') : refreshPreview()}>Reload</button></div>
             {liveErr && <p className="px-3 py-1 text-xs text-red-300">{liveErr}</p>}
             <div className="grid min-h-0 flex-1 place-items-start justify-center overflow-auto bg-[#222] p-3">
               {live ? <iframe title="live preview" src={live} sandbox="allow-scripts allow-forms allow-same-origin" className="h-full min-h-[70vh] bg-white" style={{ width: VIEWPORTS[vp], maxWidth: '100%' }} /> : previewSrc == null ? <p className="p-6 text-[var(--muted)]">No index.html yet. Ask Bloom to start a dev server, then press “Live (dev server)”.</p> :
