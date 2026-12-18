@@ -1,0 +1,1 @@
+{ "id": "static-site", "name": "Static website", "category": "frontend", "addon": false, "description": "Responsive landing page: semantic HTML, modern CSS, a little vanilla JS. No build step, no dependencies." }

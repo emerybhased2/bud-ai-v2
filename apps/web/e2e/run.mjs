@@ -84,6 +84,14 @@ try {
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download ZIP' }).click()]); ok(/\.zip$/.test(dl.suggestedFilename()), 'ZIP export downloads');
   await page.getByRole('button', { name: 'Deploy', exact: true }).click(); await page.getByTestId('deploy-panel').waitFor(); await page.getByRole('button', { name: 'Deploy', exact: true }).nth(1).click(); await page.getByText(/not connected/).waitFor(); ok(true, 'deploy without credentials is refused with guidance');
   const [bd] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Self-host bundle/ }).click()]); ok(/bundle\.zip$/.test(bd.suggestedFilename()), 'self-host bundle downloads');
+  // Phase 5: template generators + validation (runs the template's own tests inside the Docker sandbox)
+  await page.goto(`${WEB}/dashboard`); await page.getByLabel('Starter template').selectOption({ label: 'Node REST API' }); await page.getByRole('button', { name: 'Create without AI' }).click(); await page.waitForURL(/\/projects\//);
+  await page.getByRole('button', { name: 'src/app.js', exact: true }).waitFor(); ok(true, 'project created from the "Node REST API" template');
+  await page.getByLabel('Add template').selectOption({ label: '＋ Auth module (passwords + signed sessions)' }); await page.getByRole('button', { name: 'src/auth.js', exact: true }).waitFor(); ok(true, 'add-on template merged into the project');
+  await page.getByRole('button', { name: 'Validate' }).click(); await page.getByTestId('validation').getByText(/PASSED/).waitFor({ timeout: 90000 }); ok((await page.getByTestId('validation').innerText()).includes('npm test'), 'validate: template builds & its tests pass in the sandbox');
+  await page.getByRole('button', { name: 'Code' }).click(); await page.getByRole('button', { name: 'src/app.js', exact: true }).click(); await page.waitForTimeout(1500);
+  await page.evaluate(() => (window).monaco?.editor.getModels()[0].setValue('export const x = ;')); await page.waitForTimeout(300); await page.keyboard.press('Control+s'); await page.waitForTimeout(800);
+  await page.getByRole('button', { name: 'Validate' }).click(); await page.getByTestId('validation').getByText(/FAILED/).waitFor({ timeout: 90000 }); ok(true, 'validate: a syntax error is reported as FAILED');
   // password reset
   const before = apiOut.length; await page.evaluate(() => localStorage.clear()); await page.goto(`${WEB}/forgot`); await page.getByPlaceholder('Email').fill(email); await page.getByRole('button', { name: 'Send reset link' }).click();
   const rlink = await mailLink(/http:\/\/127\.0\.0\.1:3100\/reset\?token=[\w-]+/, before); await page.goto(rlink); await page.getByPlaceholder(/New password/).fill('brandnewpass1'); await page.getByRole('button', { name: 'Update password' }).click(); await page.waitForURL('**/login');

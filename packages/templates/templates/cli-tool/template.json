@@ -1,0 +1,2 @@
+{ "id": "cli-tool", "name": "Node CLI tool", "category": "specialized", "addon": false, "description": "Zero-dependency CLI with argument parsing, --help/--version, exit codes and tests.",
+  "packageJson": { "name": "my-cli", "version": "0.1.0", "type": "module", "private": true, "bin": { "my-cli": "bin/cli.js" }, "scripts": { "start": "node bin/cli.js", "test": "node --test" }, "engines": { "node": ">=20" } } }

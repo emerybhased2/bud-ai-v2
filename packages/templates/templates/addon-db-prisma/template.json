@@ -1,0 +1,2 @@
+{ "id": "addon-db-prisma", "name": "PostgreSQL + Prisma schema", "category": "database", "addon": true, "description": "prisma/schema.prisma (User, Post), docker-compose Postgres, .env.example and db scripts. Needs `npm install` + network to generate the client.",
+  "packageJson": { "scripts": { "db:up": "docker compose up -d db", "db:migrate": "prisma migrate dev", "db:generate": "prisma generate" }, "dependencies": { "@prisma/client": "^6.0.0" }, "devDependencies": { "prisma": "^6.0.0" } } }

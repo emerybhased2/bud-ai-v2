@@ -44,6 +44,9 @@ importers:
       '@bloom/sandbox':
         specifier: workspace:*
         version: link:../../packages/sandbox
+      '@bloom/templates':
+        specifier: workspace:*
+        version: link:../../packages/templates
       '@fastify/cors':
         specifier: ^10.0.0
         version: 10.1.0
@@ -139,6 +142,9 @@ importers:
       '@bloom/sandbox':
         specifier: workspace:*
         version: link:../sandbox
+      '@bloom/templates':
+        specifier: workspace:*
+        version: link:../templates
 
   packages/ai: {}
 
@@ -153,6 +159,8 @@ importers:
         version: 6.19.3(typescript@5.9.3)
 
   packages/sandbox: {}
+
+  packages/templates: {}
 
 packages:
 

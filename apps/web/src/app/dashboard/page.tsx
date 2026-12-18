@@ -23,7 +23,7 @@ export default function Dashboard() {
     e.preventDefault(); setErr('');
     try {
       const name = prompt.trim().split(/\s+/).slice(0, 5).join(' ').slice(0, 60) || 'Untitled';
-      const p = await api('POST', `/workspaces/${wid}/projects`, { name, description: prompt });
+      const p = await api('POST', `/workspaces/${wid}/projects`, { name, description: prompt, ...(tpl ? { template: tpl } : {}) });
       sessionStorage.setItem(`bloom_initial_${p.id}`, JSON.stringify({ prompt, provider: prov, model }));
       r.push(`/projects/${p.id}`);
     } catch (x: any) { setErr(x.message); }
@@ -31,6 +31,8 @@ export default function Dashboard() {
   async function saveKey() { try { await api('PUT', `/workspaces/${wid}/provider-keys/${prov}`, { apiKey: newKey }); setNewKey(''); await load(wid); } catch (x: any) { setErr(x.message); } }
   const [impRepo, setImpRepo] = useState(''); const [impBranch, setImpBranch] = useState('main'); const [importing, setImporting] = useState(false);
   async function importGh(e: React.FormEvent) { e.preventDefault(); setErr(''); setImporting(true); try { const p = await api('POST', `/workspaces/${wid}/projects/import-github`, { repo: impRepo.trim(), branch: impBranch.trim() || 'main' }); r.push(`/projects/${p.id}`); } catch (x: any) { setErr(x.message); } finally { setImporting(false); } }
+  const [tpls, setTpls] = useState<any[]>([]); const [tpl, setTpl] = useState(''); useEffect(() => { api('GET', '/templates').then(setTpls).catch(() => {}); }, []);
+  async function createFromTemplate() { setErr(''); try { const t = tpls.find(x => x.id === tpl); const p = await api('POST', `/workspaces/${wid}/projects`, { name: t?.name ?? 'Project', template: tpl }); r.push(`/projects/${p.id}`); } catch (x: any) { setErr(x.message); } }
   const hasKey = keys.some(k => k.provider === prov);
 
   return (
@@ -52,6 +54,8 @@ export default function Dashboard() {
         <div className="flex flex-wrap items-center gap-2">
           <select className="input !w-auto" value={prov} onChange={e => { setProv(e.target.value); setModel(MODELS[e.target.value][0]); }}>{Object.keys(MODELS).map(p => <option key={p}>{p}</option>)}</select>
           <select className="input !w-auto" value={model} onChange={e => setModel(e.target.value)}>{MODELS[prov].map(m => <option key={m}>{m}</option>)}</select>
+          <select aria-label="Starter template" className="input !w-auto" value={tpl} onChange={e => setTpl(e.target.value)}><option value="">Start from scratch</option>{tpls.filter(t => !t.addon).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+          {tpl && <button type="button" className="btn-ghost" onClick={createFromTemplate}>Create without AI</button>}
           <button className="btn ml-auto" disabled={!hasKey}>Build it</button>
         </div>
         {!hasKey && <div className="flex gap-2"><input className="input" type="password" placeholder={`Add your ${prov} API key (stored encrypted, never shown again)`} value={newKey} onChange={e => setNewKey(e.target.value)} />

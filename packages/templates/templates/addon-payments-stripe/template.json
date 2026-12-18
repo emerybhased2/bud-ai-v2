@@ -1,0 +1,2 @@
+{ "id": "addon-payments-stripe", "name": "Stripe payments (Checkout + webhooks)", "category": "payments", "addon": true, "description": "Drop-in src/stripe.js: create Checkout Sessions via the Stripe REST API and verify webhook signatures (timestamp tolerance, constant-time compare). Zero dependencies; needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET.",
+  "packageJson": { "scripts": { "test": "node --test" } } }

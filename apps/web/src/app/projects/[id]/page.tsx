@@ -48,6 +48,10 @@ export default function Workbench() {
 
   async function openLive() { setLiveErr(''); try { const r = await api('POST', `/projects/${id}/preview`, { port }); setLive(r.url); } catch (e: any) { setLiveErr(e.message); } }
   useEffect(() => { loadOpencodeModels(); }, []);
+  const [vrep, setVrep] = useState<any>(null); const [validating, setValidating] = useState(false); const [tpls, setTpls] = useState<any[]>([]);
+  useEffect(() => { api('GET', '/templates').then(setTpls).catch(() => {}); }, []);
+  async function validate(install = false) { setValidating(true); setVrep(null); try { setVrep(await api('POST', `/projects/${id}/validate`, { install })); } catch (e: any) { setVrep({ ok: false, summary: e.message, checks: [] }); } finally { setValidating(false); } }
+  async function addTemplate(tid: string) { if (!tid) return; try { const r = await api('POST', `/projects/${id}/templates/${tid}`, {}); await loadFiles(); alert(`Added ${r.created.length} file(s)${r.skipped.length ? `; kept ${r.skipped.length} existing` : ''}`); } catch (e: any) { alert(e.message); } }
   const [inspecting, setInspecting] = useState(false);
   const inspectBody = () => ({ mode: live ? 'live' : 'static', port, width: VIEWPORTS[vp] === '100%' ? 1280 : parseInt(String(VIEWPORTS[vp]), 10) || 1280 });
   async function takeScreenshot() { setInspecting(true); setLiveErr(''); try { await screenshot(id, inspectBody()); } catch (e: any) { setLiveErr(e.message); } finally { setInspecting(false); } }
@@ -149,6 +153,8 @@ export default function Workbench() {
         <div className="ml-4 flex gap-1">{(['code', 'preview', 'git', 'deploy'] as const).map(v => <button key={v} className={`btn-ghost ${view === v ? '!border-[var(--accent)]' : ''}`} onClick={() => setView(v)}>{{ code: 'Code', preview: 'Preview', git: 'Git', deploy: 'Deploy' }[v]}</button>)}</div>
         <div className="ml-auto flex items-center gap-2">
           <button className={`btn-ghost ${showTerm ? '!border-[var(--accent)]' : ''}`} onClick={() => setShowTerm(t => !t)}>Terminal</button>
+          <select aria-label="Add template" className="input !w-auto !py-1" value="" onChange={e => addTemplate(e.target.value)}><option value="">Add template…</option>{tpls.map(t => <option key={t.id} value={t.id}>{t.addon ? '＋ ' : ''}{t.name}</option>)}</select>
+          <button className="btn-ghost" disabled={validating} onClick={() => validate()}>{validating ? 'Validating…' : 'Validate'}</button>
           <button className="btn-ghost" onClick={makeCheckpoint}>＋ Checkpoint</button>
           <select className="input !w-auto !py-1" value="" onChange={e => e.target.value && restore(e.target.value)} aria-label="Restore checkpoint">
             <option value="">Restore…</option>{cps.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
@@ -184,6 +190,11 @@ export default function Workbench() {
               {live ? <iframe title="live preview" src={live} sandbox="allow-scripts allow-forms allow-same-origin" className="h-full min-h-[70vh] bg-white" style={{ width: VIEWPORTS[vp], maxWidth: '100%' }} /> : previewSrc == null ? <p className="p-6 text-[var(--muted)]">No index.html yet. Ask Bloom to start a dev server, then press “Live (dev server)”.</p> :
                 <iframe title="preview" sandbox="allow-scripts allow-forms" srcDoc={previewSrc} className="h-full min-h-[70vh] bg-white" style={{ width: VIEWPORTS[vp], maxWidth: '100%' }} />}</div>
           </>)}
+          {vrep && <div className="max-h-64 overflow-auto border-t border-[var(--line)] p-3 text-xs" data-testid="validation"><div className="mb-1 flex items-center gap-2"><b className={vrep.ok ? 'text-green-300' : 'text-red-300'}>{vrep.summary}</b>
+            {vrep.checks?.some((c: any) => c.id === 'install' && c.status === 'skip') && <button className="btn-ghost !py-0" onClick={() => validate(true)}>Install deps &amp; re-run</button>}
+            <button className="btn-ghost ml-auto !py-0" onClick={() => setVrep(null)}>close</button>
+            <button className="btn-ghost !py-0" onClick={() => { setPrompt(`Validation of the project reported problems. Fix all failures and re-run validate_project.\n\n${vrep.text ?? vrep.summary}`); }}>Fix with AI</button></div>
+            <ul className="space-y-1">{vrep.checks?.map((c: any) => <li key={c.id}><span>{{ pass: '✓', fail: '✗', warn: '⚠', skip: '–' }[c.status as 'pass']} </span><b>{c.name}</b>{c.detail && <pre className="ml-4 whitespace-pre-wrap text-[var(--muted)]">{c.detail}</pre>}</li>)}</ul></div>}
           {showTerm && <div className="h-64 border-t border-[var(--line)]"><Terminal projectId={id} onFilesChanged={loadFiles} /></div>}
         </main>
         <section className="flex min-h-0 flex-col border-l border-[var(--line)]">

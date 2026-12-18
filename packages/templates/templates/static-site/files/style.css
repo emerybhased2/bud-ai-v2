@@ -1,0 +1,13 @@
+:root { --bg: #fdf6ec; --fg: #2b2118; --accent: #c2410c; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+.nav { display: flex; justify-content: space-between; padding: 1rem 2rem; }
+.nav a { margin-left: 1rem; color: inherit; text-decoration: none; }
+.brand { font-weight: 700; margin-left: 0 !important; }
+.hero { text-align: center; padding: 6rem 1rem; }
+.hero h1 { font-size: clamp(2rem, 6vw, 4rem); margin: 0 0 1rem; }
+.cta { display: inline-block; padding: .8rem 1.6rem; border-radius: 999px; background: var(--accent); color: #fff; text-decoration: none; }
+.grid { display: grid; gap: 1rem; padding: 2rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.grid article { background: #fff; padding: 1.5rem; border-radius: 12px; box-shadow: 0 1px 4px #0002; }
+#contact { max-width: 480px; margin: 2rem auto; padding: 0 1rem; }
+input { padding: .5rem; margin: 0 .5rem; }

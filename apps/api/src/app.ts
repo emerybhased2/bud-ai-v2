@@ -7,6 +7,8 @@ import { PrismaClient, type Role } from '@bloom/db';
 import { getProvider, type Provider } from '@bloom/ai';
 import { registerDeployRoutes } from './deploy-routes.js';
 import { registerGitRoutes } from './git-routes.js';
+import { registerGeneratorRoutes } from './generator-routes.js';
+import { getTemplate } from '@bloom/templates';
 import { registerIntegrationRoutes } from './integrations.js';
 import { registerAccountRoutes } from './account-routes.js';
 import { mailerFromEnv, type Mailer } from './mailer.js';
@@ -159,10 +161,11 @@ export async function buildApp(opts: AppOptions) {
   // ---- projects
   app.post('/workspaces/:wid/projects', { preHandler: auth }, async (req, reply) => {
     const { wid } = req.params as { wid: string }; await requireRole(req.userId!, wid, 'MEMBER');
-    const b = z.object({ name: z.string().min(1).max(100), description: z.string().max(2000).optional() }).parse(req.body);
+    const b = z.object({ name: z.string().min(1).max(100), description: z.string().max(2000).optional(), template: z.string().max(60).optional() }).parse(req.body);
+    const tpl = b.template ? getTemplate(b.template) : undefined; if (b.template && !tpl) return fail(400, 'unknown template');
     const wsRow = await prisma.workspace.findUniqueOrThrow({ where: { id: wid } });
     if ((await prisma.project.count({ where: { workspaceId: wid } })) >= planOf(wsRow.plan).maxProjects) return fail(402, `plan limit reached: the ${planOf(wsRow.plan).name} plan allows ${planOf(wsRow.plan).maxProjects} projects`);
-    const p = await prisma.project.create({ data: { workspaceId: wid, ...b } }); await audit(wid, req.userId, 'project.create', { id: p.id });
+    const { template: _t, ...pdata } = b; const p = await prisma.project.create({ data: { workspaceId: wid, ...pdata } }); if (tpl) await app.applyTemplate(p.id, tpl, false); await audit(wid, req.userId, 'project.create', { id: p.id, template: tpl?.id });
     return reply.code(201).send(p);
   });
   app.get('/workspaces/:wid/projects', { preHandler: auth }, async (req) => {
@@ -249,6 +252,7 @@ export async function buildApp(opts: AppOptions) {
   await registerAccountRoutes(app, { prisma, redis, mailer: opts.mailer ?? mailerFromEnv(), fetchImpl: opts.fetchImpl ?? fetch, webOrigin, apiOrigin: opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`, auth, requireRole, fail, newSession, audit });
   const fetchImpl = opts.fetchImpl ?? fetch; const apiOrigin = opts.apiOrigin ?? process.env.API_ORIGIN ?? `http://localhost:${process.env.PORT ?? 4000}`;
   await registerIntegrationRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, webOrigin, apiOrigin, auth, requireRole, fail, audit });
+  await registerGeneratorRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, audit });
   await registerGitRoutes(app, { prisma, redis, masterKey: opts.masterKey, fetchImpl, auth, projectFor: projectFor as any, requireRole, fail, audit });
   await registerDeployRoutes(app, { prisma, redisUrl, redis, masterKey: opts.masterKey, fetchImpl, factory: sandboxFactory, queueName: opts.queueName, inlineWorker: opts.inlineWorker !== false, pollMs: opts.deployPollMs, aws: opts.awsFactory, auth, projectFor: projectFor as any, fail, audit });
   await registerWorkspaceRoutes(app, { prisma, redis, factory: sandboxFactory, auth, projectFor: projectFor as any, fail, previewDomain: opts.previewDomain ?? process.env.PREVIEW_DOMAIN ?? `localhost:${process.env.PORT ?? 4000}` });
