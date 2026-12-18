@@ -1,59 +1,13 @@
-# Render Blueprint for Bloom. The two Docker images were built and smoke-tested locally (see docs/OPERATIONS.md); this blueprint itself was never deployed on Render, so expect to adjust it on first sync.
+# Render Blueprint for Bloom: the WEB app only.
 #
-# IMPORTANT: Render does not give containers a Docker socket, so the API cannot start project sandboxes by itself.
-# You must run a separate Docker host (VPS/EC2 with TLS-protected or SSH access) and set DOCKER_HOST on the API service.
-# Until DOCKER_HOST is set the API refuses to start in production (SANDBOX_DRIVER=docker needs a reachable daemon).
-# Do NOT "fix" that by setting SANDBOX_DRIVER=process + ALLOW_INSECURE_SANDBOX=1: that runs AI-written code on the API host.
-databases:
-  - name: bloom-db
-    plan: basic-256mb
-    databaseName: bloom
-    user: bloom
-
+# Why not the API? The API starts per-project sandbox containers by bind-mounting its own workspace folder into them through a Docker
+# daemon on the SAME machine. Render gives containers no Docker socket, and a remote Docker host cannot see the API's files, so the API
+# must run on a VPS with Docker (see docs/VPS-DEPLOY.md and docker-compose.prod.yml). Render then hosts the Next.js front end,
+# which proxies /api/* to that VPS.
+#
+# Never work around this with SANDBOX_DRIVER=process + ALLOW_INSECURE_SANDBOX=1: that runs AI-written code on the API host.
+# The web image was built and smoke-tested locally; this blueprint itself has never been deployed on Render.
 services:
-  - type: keyvalue
-    name: bloom-redis
-    plan: starter
-    maxmemoryPolicy: noeviction      # BullMQ needs noeviction
-    ipAllowList: []                  # private network only
-
-  - type: web
-    name: bloom-api
-    runtime: docker
-    dockerfilePath: ./Dockerfile.api
-    dockerContext: .
-    plan: starter                    # a persistent disk requires a paid plan; a disk also pins this service to ONE instance (required: MachineHub is in-memory)
-    numInstances: 1
-    healthCheckPath: /ready
-    disk:
-      name: bloom-data
-      mountPath: /var/lib/bloom
-      sizeGB: 20
-    envVars:
-      - { key: NODE_ENV, value: production }
-      - { key: DATABASE_URL, fromDatabase: { name: bloom-db, property: connectionString } }
-      - { key: REDIS_URL, fromService: { type: keyvalue, name: bloom-redis, property: connectionString } }
-      - { key: MASTER_KEY, generateValue: true }          # BACK THIS UP: losing it makes stored provider keys/integrations unrecoverable
-      - { key: SANDBOX_DRIVER, value: docker }
-      - { key: SANDBOX_NETWORK, value: internal }
-      - { key: DOCKER_HOST, sync: false }                 # e.g. ssh://deploy@sandbox-host  or  tcp://sandbox-host:2376 (with TLS)
-      - { key: WORKSPACES_DIR, value: /var/lib/bloom/workspaces }
-      - { key: GIT_ROOT, value: /var/lib/bloom/git }
-      - { key: WEB_ORIGIN, sync: false }                  # public URL of bloom-web, e.g. https://app.example.com
-      - { key: API_ORIGIN, sync: false }                  # public URL of this service, e.g. https://api.example.com
-      - { key: PREVIEW_DOMAIN, sync: false }              # needs wildcard DNS+TLS pointing here, e.g. preview.example.com (check Render wildcard-domain support)
-      - { key: METRICS_TOKEN, generateValue: true }
-      - { key: STRIPE_SECRET_KEY, sync: false }
-      - { key: STRIPE_WEBHOOK_SECRET, sync: false }
-      - { key: STRIPE_PRICE_PRO, sync: false }
-      - { key: STRIPE_PRICE_TEAM, sync: false }
-      - { key: GITHUB_CLIENT_ID, sync: false }
-      - { key: GITHUB_CLIENT_SECRET, sync: false }
-      - { key: GOOGLE_CLIENT_ID, sync: false }
-      - { key: GOOGLE_CLIENT_SECRET, sync: false }
-      - { key: SMTP_URL, sync: false }
-      - { key: MAIL_FROM, sync: false }
-
   - type: web
     name: bloom-web
     runtime: docker
@@ -62,5 +16,5 @@ services:
     plan: starter
     healthCheckPath: /login
     envVars:
-      - { key: API_URL, sync: false }                      # BAKED IN AT BUILD TIME (next.config rewrites). Public or private URL of bloom-api, e.g. https://api.example.com. Changing it requires a rebuild.
-      - { key: NEXT_PUBLIC_API_WS, sync: false }           # browser-side WebSocket base, e.g. wss://api.example.com (baked in at BUILD time: set before first deploy)
+      - { key: API_URL, sync: false }              # BAKED IN AT BUILD TIME. Public HTTPS URL of the API on your VPS, e.g. https://api.example.com. Changing it needs a rebuild.
+      - { key: NEXT_PUBLIC_API_WS, sync: false }   # BAKED IN AT BUILD TIME. Browser WebSocket base, e.g. wss://api.example.com

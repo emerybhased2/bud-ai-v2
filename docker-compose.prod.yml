@@ -31,7 +31,10 @@ services:
       STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
       STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
       SMTP_URL: "${SMTP_URL:-}"
-    volumes: [bloomdata:/var/lib/bloom, /var/run/docker.sock:/var/run/docker.sock]
+    # The sandbox bind-mounts WORKSPACES_DIR into containers via the HOST docker daemon, so the path must be IDENTICAL on the host and in this
+    # container (a named volume would resolve to a different, empty host path). Prepare it once: sudo install -d -o 10001 -g 10001 /var/lib/bloom
+    volumes: ["/var/lib/bloom:/var/lib/bloom", "/var/run/docker.sock:/var/run/docker.sock"]
+    group_add: ["${DOCKER_GID:?set DOCKER_GID (getent group docker | cut -d: -f3)}"]
     ports: ["127.0.0.1:4000:4000"]
   web:
     build: { context: ., dockerfile: Dockerfile.web }
@@ -39,4 +42,4 @@ services:
     environment: { API_URL: "http://api:4000" }
     depends_on: [api]
     ports: ["127.0.0.1:3000:3000"]
-volumes: { pgdata: {}, redisdata: {}, bloomdata: {} }
+volumes: { pgdata: {}, redisdata: {} }
